@@ -20,6 +20,17 @@ from .zarr_utils import open_array_read
 from .zarr_to_fast_shard_mp import convert_zarr_slice_to_fast_shard_mp
 
 
+def _reserve_disk_space(path: str) -> None:
+    """Allocate all blocks of a new file, so that a full disk raises ``OSError``.
+
+    Without it, a write to the memory map of a sparse file stops the process (SIGBUS).
+    """
+    size = os.path.getsize(path)
+    if size and hasattr(os, "posix_fallocate"):
+        with open(path, "r+b") as handle:
+            os.posix_fallocate(handle.fileno(), 0, size)
+
+
 def stage_fast_array_slice(
     *,
     source_path: str,
@@ -33,6 +44,7 @@ def stage_fast_array_slice(
     """
     Stage a slice of an existing FastArrayStore into a worker-local FastArrayStore.
     """
+    folder_existed = os.path.exists(local_store_path)
     source_store = FastArrayStore(source_path, mode="r")
     local_store = FastArrayStore(local_store_path, mode="w")
 
@@ -52,6 +64,7 @@ def stage_fast_array_slice(
             dtype=np.float32,
             chunks=chunk_shape,
         )
+        _reserve_disk_space(local_store.data_file)
 
         target_blocks = max(1, int(copy_workers) * 4)
         block_size = max(1, min(int(loader_chunk_size), shard_samples or 1))
@@ -97,7 +110,13 @@ def stage_fast_array_slice(
         # Close the memory map first. A failed copy must not stay on the local disk.
         arr = None
         local_store.close()
-        shutil.rmtree(local_store_path, ignore_errors=True)
+        if folder_existed:
+            # The folder can hold other files. Remove only the files of this copy.
+            for partial in (local_store.data_file, local_store.metadata_file):
+                if os.path.exists(partial):
+                    os.remove(partial)
+        else:
+            shutil.rmtree(local_store_path, ignore_errors=True)
         raise
     finally:
         source_store.close()

@@ -169,7 +169,7 @@ class FileDataSource(DataSource):
             free_mem = device.mem_info[0]
 
             # Calculate memory needed per sample
-            bytes_per_sample = n_features * 4  # float32
+            bytes_per_sample = n_features * np.dtype(self._data.dtype).itemsize
 
             # Use safety factor for PCA computation overhead
             safety_factor = 0.3
