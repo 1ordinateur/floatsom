@@ -156,3 +156,19 @@ def test_a_real_full_disk_gives_an_error_and_no_partial_shard(tmp_path, workers)
     result = subprocess.run([*namespace, command], capture_output=True, text=True,
                             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
     assert (result.returncode, result.stdout.strip()) == (0, "CLEAN"), result.stderr
+
+
+def test_a_failure_before_the_copy_keeps_an_older_store(tmp_path):
+    from floatsom.data.fast_array_store import FastArrayStore
+    from floatsom.data.shard_staging import stage_fast_array_slice
+
+    source, target, data, stage = _fast_slice(tmp_path)
+    stage()
+    for local_store_path in (target, source):
+        with pytest.raises(TypeError):
+            stage_fast_array_slice(source_path=source, local_store_path=local_store_path, start_idx=0,
+                                   end_idx=100, loader_chunk_size=None, copy_workers=1)
+    for path, expected in ((target, data[20:120]), (source, data)):
+        store = FastArrayStore(path, mode="r")
+        np.testing.assert_array_equal(store.mmap_array, expected)
+        store.close()
