@@ -161,34 +161,32 @@ class FileDataSource(DataSource):
         n_samples, n_features = self._shape
 
         validated_max_samples = self._validate_max_samples(max_samples)
-        if validated_max_samples is None:
-            if use_gpu:
-                # Calculate maximum safe samples for GPU
-                device = cp.cuda.Device()
-                free_mem = device.mem_info[0]
+        requested = min(validated_max_samples or n_samples, n_samples)
+        rows = requested
+        if use_gpu:
+            # Calculate maximum safe samples for GPU
+            device = cp.cuda.Device()
+            free_mem = device.mem_info[0]
 
-                # Calculate memory needed per sample
-                bytes_per_sample = n_features * 4  # float32
+            # Calculate memory needed per sample
+            bytes_per_sample = n_features * 4  # float32
 
-                # Use safety factor for PCA computation overhead
-                safety_factor = 0.3
-                max_bytes_for_data = free_mem * safety_factor
-                validated_max_samples = min(
-                    int(max_bytes_for_data / bytes_per_sample),
-                    n_samples
+            # Use safety factor for PCA computation overhead
+            safety_factor = 0.3
+            max_bytes_for_data = free_mem * safety_factor
+            rows = max(1, min(int(max_bytes_for_data / bytes_per_sample), requested))
+
+            logger.info(
+                f"Loading {rows:,} samples for initialization "
+                f"({rows * bytes_per_sample / (1024**3):.2f} GB)"
+            )
+            if validated_max_samples is not None and rows < requested:
+                logger.warning(
+                    f"The free GPU memory limits the initialization to {rows:,} of "
+                    f"{requested:,} requested rows. The map can differ from a run with more memory."
                 )
-                validated_max_samples = max(1, validated_max_samples)
 
-                logger.info(
-                    f"Loading {validated_max_samples:,} samples for initialization "
-                    f"({validated_max_samples * bytes_per_sample / (1024**3):.2f} GB)"
-                )
-            else:
-                validated_max_samples = n_samples
-        else:
-            validated_max_samples = min(validated_max_samples, n_samples)
-        
-        sample_data = self._sample_rows(self._data, validated_max_samples)
+        sample_data = self._sample_rows(self._data, rows)
         
         # Ensure numpy array
         if not isinstance(sample_data, np.ndarray):

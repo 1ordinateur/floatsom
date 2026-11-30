@@ -93,6 +93,12 @@ def stage_fast_array_slice(
                     pass
 
         arr.flush()
+    except Exception:
+        # Close the memory map first. A failed copy must not stay on the local disk.
+        arr = None
+        local_store.close()
+        shutil.rmtree(local_store_path, ignore_errors=True)
+        raise
     finally:
         source_store.close()
         local_store.close()
