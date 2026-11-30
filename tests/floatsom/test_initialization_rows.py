@@ -85,11 +85,48 @@ def test_the_sample_has_the_exact_number_of_different_rows(n_rows, count):
         assert rows.min() >= 0 and rows.max() < n_rows
 
 
-def test_each_row_can_be_selected():
+@pytest.mark.parametrize("n_rows,count", [(50, 10), (49, 10), (40, 10), (511, 256), (513, 256), (515, 500)])
+def test_each_row_can_be_selected(n_rows, count):
     seen = set()
-    for seed in range(200):
-        seen.update(_sample_rows(ArrayDataSource(_indexed_rows(50)), 10, seed))
-    assert seen == set(range(50))
+    for seed in range(400):
+        seen.update(_sample_rows(ArrayDataSource(_indexed_rows(n_rows)), count, seed))
+    assert seen == set(range(n_rows))
+
+
+def test_a_zarr_source_decodes_each_chunk_one_time(tmp_path):
+    source = _zarr_source(_indexed_rows(20_000), tmp_path)
+    source.get_shape()
+    chunks = (20_000 + 63) // 64
+    decoded = []
+
+    class _CountingArray:
+        """The real Zarr array, with a count of the chunks that each read decodes."""
+
+        def __init__(self, array):
+            self._array, self.shape = array, array.shape
+
+        def _read(self, rows):
+            decoded.extend(np.unique(rows // 64))
+
+        def __getitem__(self, key):
+            self._read(np.arange(self.shape[0])[key])
+            return self._array[key]
+
+        @property
+        def oindex(self):
+            owner = self
+
+            class _Index:
+                def __getitem__(self, key):
+                    owner._read(np.asarray(key))
+                    return owner._array.oindex[key]
+
+            return _Index()
+
+    source._data = _CountingArray(source._data)
+    rows = _sample_rows(source, 10_000, seed=5)
+    assert len(np.unique(rows)) == 10_000
+    assert len(decoded) == len(set(decoded)) <= chunks
 
 
 def test_the_sample_does_not_change_the_global_random_state():
@@ -192,3 +229,12 @@ def test_the_file_source_gpu_limit_also_spans_the_dataset(tmp_path, monkeypatch)
     rows = cp.asnumpy(source.get_initialization_sample())[:, 0]
     assert 1_900 <= len(rows) <= 2_100
     assert rows.max() > 19_000
+
+
+@requires_gpu
+@pytest.mark.parametrize("topology_type", ["mst", "rng"])
+def test_the_density_start_asks_for_one_row_for_each_grid_slot(topology_type):
+    """Its cost increases with the square of the row count."""
+    som = _som(topology_type)
+    som.topology.initialization_method = "pca_density"
+    assert som.topology.initialization_sample_rows == som.topology._grid_slot_count < 100_000
