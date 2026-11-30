@@ -5,6 +5,8 @@ Regression tests for worker-local Zarr shard staging.
 from __future__ import annotations
 
 from collections import namedtuple
+import errno
+import os
 import sys
 from types import SimpleNamespace
 
@@ -49,3 +51,57 @@ def test_stage_zarr_slice_raises_when_disk_insufficient(tmp_path, monkeypatch):
             progress_cb=None,
         )
 
+
+class _FullDisk:
+    """An executor whose copy stops because the disk is full."""
+
+    def __init__(self, **_kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        return False
+
+    def map(self, function, ranges):
+        function(next(iter(ranges)))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _fast_slice(tmp_path, **options):
+    from floatsom.data.fast_array_store import FastArrayStore
+    from floatsom.data.shard_staging import stage_fast_array_slice
+
+    data = np.arange(400, dtype=np.float32).reshape(200, 2)
+    source, target = str(tmp_path / "source.fast"), str(tmp_path / "runs" / "shard_0")
+    store = FastArrayStore(source, mode="w")
+    store.create(shape=data.shape, dtype=np.float32, chunks=(10, 2))[:] = data
+    store.close()
+    stage = lambda: stage_fast_array_slice(
+        source_path=source, local_store_path=target, start_idx=20, end_idx=120,
+        loader_chunk_size=10, copy_workers=2, **options)
+    return source, target, data, stage
+
+
+def test_a_failed_fast_copy_removes_the_partial_shard(tmp_path):
+    from floatsom.data.fast_array_store import FastArrayStore
+
+    source, target, data, stage = _fast_slice(tmp_path, executor_cls=_FullDisk)
+    with pytest.raises(OSError) as error:
+        stage()
+    assert error.value.errno == errno.ENOSPC
+    assert not os.path.exists(target)
+    store = FastArrayStore(source, mode="r")
+    np.testing.assert_array_equal(store.mmap_array, data)
+    store.close()
+
+
+def test_a_complete_fast_copy_keeps_the_shard(tmp_path):
+    from floatsom.data.fast_array_store import FastArrayStore
+
+    _source, target, data, stage = _fast_slice(tmp_path)
+    assert stage()["n_samples"] == 100
+    store = FastArrayStore(target, mode="r")
+    np.testing.assert_array_equal(store.mmap_array, data[20:120])
+    store.close()

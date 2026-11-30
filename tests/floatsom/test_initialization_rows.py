@@ -1,5 +1,7 @@
 """The PCA initialization must see rows from the full dataset, not only the first rows."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -238,3 +240,25 @@ def test_the_density_start_asks_for_one_row_for_each_grid_slot(topology_type):
     som = _som(topology_type)
     som.topology.initialization_method = "pca_density"
     assert som.topology.initialization_sample_rows == som.topology._grid_slot_count < 100_000
+
+
+@pytest.mark.parametrize("limit,free_rows,expected", [
+    (2_000, 1_000, 300), (200, 1_000, 200), (None, 1_000, 300), (2_000, 100_000, 2_000), (2_000, 1, 1),
+])
+def test_a_gpu_sample_obeys_the_free_memory_limit(tmp_path, monkeypatch, limit, free_rows, expected):
+    """Only 30 % of the free GPU memory is for the rows; the PCA needs the remainder."""
+    source = _npy_source(_indexed_rows(5_000), tmp_path)
+    bytes_per_row = 2 * 4
+    monkeypatch.setattr(
+        cp.cuda, "Device", lambda: SimpleNamespace(mem_info=(free_rows * bytes_per_row, 10**9)))
+    monkeypatch.setattr(cp, "asarray", np.asarray)
+    assert len(source.get_initialization_sample(limit)) == expected
+
+
+def test_a_host_sample_does_not_read_the_gpu_memory(tmp_path, monkeypatch):
+    def no_device():
+        raise AssertionError("a host sample must not use the GPU")
+
+    source = _npy_source(_indexed_rows(5_000), tmp_path)
+    monkeypatch.setattr(cp.cuda, "Device", no_device)
+    assert len(source.get_initialization_sample(2_000, use_gpu=False)) == 2_000
