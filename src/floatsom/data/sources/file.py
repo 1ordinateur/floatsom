@@ -188,7 +188,7 @@ class FileDataSource(DataSource):
         else:
             validated_max_samples = min(validated_max_samples, n_samples)
         
-        sample_data = self._data[:validated_max_samples]
+        sample_data = self._sample_rows(self._data, validated_max_samples)
         
         # Ensure numpy array
         if not isinstance(sample_data, np.ndarray):

@@ -678,7 +678,10 @@ class FloatSOM(InferenceMixin):
         # Initialize weights using data source
         if 'pca' in self.topology.initialization_method:
             # Get initialization sample from data source
-            init_sample = data_source.get_initialization_sample()
+            data_source.initialization_seed = self.params.seed
+            init_sample = data_source.get_initialization_sample(
+                self.topology.initialization_sample_rows
+            )
             
             if self.verbose:
                 logger.info(f"PCA initialization with {len(init_sample):,} samples")

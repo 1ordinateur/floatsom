@@ -62,7 +62,7 @@ class ArrayDataSource(DataSource):
         n_samples = self._shape[0]
         validated_max_samples = self._validate_max_samples(max_samples)
         if validated_max_samples is not None and validated_max_samples < n_samples:
-            sample_data = self.data[:validated_max_samples]
+            sample_data = self._sample_rows(self.data, validated_max_samples)
         else:
             sample_data = self.data
 

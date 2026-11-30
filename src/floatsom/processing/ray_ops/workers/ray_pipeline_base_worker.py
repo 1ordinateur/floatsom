@@ -65,6 +65,7 @@ class RayPipelineBaseWorker:
         
         # Data management
         self.data_path = None
+        self._owns_data_path = False  # True only for a shard that this worker wrote
         self.local_samples = None
         self.local_bmus = None
         self.data_start_idx = 0
@@ -124,6 +125,53 @@ class RayPipelineBaseWorker:
         self._cpu_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._cpu_pool_workers = 0
         self._node_staged_worker_shards: Dict[int, np.ndarray] = {}
+
+        # Worker profiling state (optional)
+        self._worker_profile = None
+        self._worker_profile_active = False
+        self._worker_profile_written = False
+        self._worker_profile_label = None
+        self._worker_profile_config = None
+
+        # Debug info
+        actual_gpu = cp.cuda.runtime.getDeviceProperties(gpu_device_id)
+        logger.info(f"Worker {worker_id} initialized on GPU {self.assigned_gpu}: {actual_gpu['name'].decode()}")
+        logger.info(f"Worker {worker_id} using effective chunk size: {self.chunk_size} samples")
+
+        node_id = None
+        try:
+            runtime_context = ray.get_runtime_context()
+            node_id = getattr(runtime_context, "get_node_id", lambda: None)()
+        except Exception:
+            node_id = None
+
+        ray_gpu_ids = None
+        try:
+            ray_gpu_ids = ray.get_gpu_ids()
+        except Exception:
+            ray_gpu_ids = None
+
+        cpu_affinity = None
+        try:
+            cpu_affinity = sorted(os.sched_getaffinity(0))
+        except Exception:
+            cpu_affinity = None
+
+        cpu_affinity_summary = "unknown"
+        if cpu_affinity:
+            cpu_affinity_summary = f"{len(cpu_affinity)} cpus ({cpu_affinity[0]}..{cpu_affinity[-1]})"
+
+        logger.info(
+            "Worker %d placement: host=%s node_id=%s pid=%d assigned_cuda_device=%d cuda_visible=%s ray_gpu_ids=%s cpu_affinity=%s",
+            worker_id,
+            socket.gethostname(),
+            node_id,
+            os.getpid(),
+            int(self.assigned_gpu),
+            os.environ.get("CUDA_VISIBLE_DEVICES"),
+            ray_gpu_ids,
+            cpu_affinity_summary,
+        )
 
     @staticmethod
     def _as_float(value: Any) -> Optional[float]:
@@ -224,53 +272,6 @@ class RayPipelineBaseWorker:
             flush=True,
         )
         return True
-
-        # Worker profiling state (optional)
-        self._worker_profile = None
-        self._worker_profile_active = False
-        self._worker_profile_written = False
-        self._worker_profile_label = None
-        self._worker_profile_config = None
-
-        # Debug info
-        actual_gpu = cp.cuda.runtime.getDeviceProperties(gpu_device_id)
-        logger.info(f"Worker {worker_id} initialized on GPU {self.assigned_gpu}: {actual_gpu['name'].decode()}")
-        logger.info(f"Worker {worker_id} using effective chunk size: {self.chunk_size} samples")
-
-        node_id = None
-        try:
-            runtime_context = ray.get_runtime_context()
-            node_id = getattr(runtime_context, "get_node_id", lambda: None)()
-        except Exception:
-            node_id = None
-
-        ray_gpu_ids = None
-        try:
-            ray_gpu_ids = ray.get_gpu_ids()
-        except Exception:
-            ray_gpu_ids = None
-
-        cpu_affinity = None
-        try:
-            cpu_affinity = sorted(os.sched_getaffinity(0))
-        except Exception:
-            cpu_affinity = None
-
-        cpu_affinity_summary = "unknown"
-        if cpu_affinity:
-            cpu_affinity_summary = f"{len(cpu_affinity)} cpus ({cpu_affinity[0]}..{cpu_affinity[-1]})"
-
-        logger.info(
-            "Worker %d placement: host=%s node_id=%s pid=%d assigned_cuda_device=%d cuda_visible=%s ray_gpu_ids=%s cpu_affinity=%s",
-            worker_id,
-            socket.gethostname(),
-            node_id,
-            os.getpid(),
-            int(self.assigned_gpu),
-            os.environ.get("CUDA_VISIBLE_DEVICES"),
-            ray_gpu_ids,
-            cpu_affinity_summary,
-        )
 
     def destroy_collective_group(self, group_name: Optional[str] = None) -> None:
         """Best-effort teardown of a Ray collective group inside this actor."""
@@ -877,6 +878,7 @@ class RayPipelineBaseWorker:
         
         # Store path for loader
         self.data_path = store_path
+        self._owns_data_path = True
         n_samples = data.shape[0]
         
         # Initialize CPUGPUFastLoader for this file
@@ -1174,6 +1176,7 @@ class RayPipelineBaseWorker:
         
         # Store path for loader
         self.data_path = fast_array_path
+        self._owns_data_path = False
         
         # Open FastArrayStore to get metadata
         store = FastArrayStore(fast_array_path, mode='r')
@@ -1808,6 +1811,7 @@ class RayPipelineBaseWorker:
         )
 
         self.data_path = meta["path"]
+        self._owns_data_path = True
         self.data_start_idx = start_idx
         self.data_end_idx = end_idx
         self.n_samples = int(meta["n_samples"])
@@ -1865,6 +1869,7 @@ class RayPipelineBaseWorker:
 
         # Store path and initialize loader
         self.data_path = local_store_path
+        self._owns_data_path = True
         self.data_start_idx = start_idx
         self.data_end_idx = end_idx
         self.n_samples = int(meta["n_samples"])
@@ -2369,18 +2374,15 @@ class RayPipelineBaseWorker:
         pinned_mempool = cp.get_default_pinned_memory_pool()
         pinned_mempool.free_all_blocks()
 
-        # Remove any local FastArrayStore copies to keep temp storage tidy
-        if self.data_path:
+        # Remove only the local shard that this worker wrote, never a user store
+        if self.data_path and self._owns_data_path:
             try:
                 shutil.rmtree(self.data_path, ignore_errors=True)
-                parent_dir = os.path.dirname(self.data_path)
-                # Remove parent directory if we created it and it's now empty
-                if parent_dir and os.path.isdir(parent_dir) and not os.listdir(parent_dir):
-                    shutil.rmtree(parent_dir, ignore_errors=True)
-            except Exception as exc:
-                logger.warning(f"Worker {self.worker_id}: Failed to remove data path {self.data_path}: {exc}")
-            finally:
-                self.data_path = None
+                os.rmdir(os.path.dirname(self.data_path))  # fails if other shards are there
+            except OSError as exc:
+                logger.debug("Worker %d: kept the parent of %s: %s", self.worker_id, self.data_path, exc)
+        self.data_path = None
+        self._owns_data_path = False
 
         logger.info(f"Worker {self.worker_id} cleanup complete")
 

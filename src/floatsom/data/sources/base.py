@@ -8,6 +8,8 @@ from typing import Union, Tuple, Iterator, Optional, Any
 import numpy as np
 import cupy as cp
 
+_INITIALIZATION_BLOCKS = 256
+
 
 class DataSource(ABC):
     """
@@ -27,6 +29,29 @@ class DataSource(ABC):
         if chunk_size <= 0:
             raise ValueError("chunk_size must be a positive integer")
         return chunk_size
+
+    # Seed of the rows that an initialization sample takes. FloatSOM sets it.
+    initialization_seed: Optional[int] = None
+
+    def _sample_rows(self, data: Any, count: int) -> Any:
+        """Take ``count`` rows in seeded blocks that span all rows of ``data``.
+
+        The sample is contiguous blocks, thus a chunked store reads only a
+        bounded number of chunks. The rows stay in order and do not repeat.
+        """
+        spare = int(data.shape[0]) - count
+        if spare <= 0:
+            return data[:]
+        blocks = min(_INITIALIZATION_BLOCKS, count)
+        edges = np.arange(blocks + 1) * count // blocks
+        random_values = np.random.default_rng(self.initialization_seed).random(blocks)
+        offsets = ((np.arange(blocks) + random_values) / blocks * (spare + 1)).astype(np.int64)
+        offsets = np.minimum(offsets, spare)
+        parts = [
+            data[int(offset + start):int(offset + stop)]
+            for offset, start, stop in zip(offsets, edges[:-1], edges[1:])
+        ]
+        return (cp if isinstance(parts[0], cp.ndarray) else np).concatenate(parts)
 
     @staticmethod
     def _validate_max_samples(max_samples: Optional[int]) -> Optional[int]:

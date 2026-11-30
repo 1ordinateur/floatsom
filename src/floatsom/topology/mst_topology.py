@@ -17,6 +17,7 @@ from .utils import DisjointSetUnion, iter_chunk_ranges
 _DEFAULT_FW_ROW_CHUNK_SIZE = 256
 _FW_ROW_TARGET_BYTES = 64 * 1024 * 1024
 _FW_ROW_TEMP_MULTIPLIER = 2
+_INITIALIZATION_ROWS = 100_000
 
 
 def _resolve_fw_row_chunk_size(
@@ -225,6 +226,11 @@ class MSTTopology(SOMTopology):
         """Get the total number of nodes in this topology"""
         return self.num_nodes
     
+    @property
+    def initialization_sample_rows(self) -> int:
+        """Bound the host copy of the data; keep one row for each grid slot."""
+        return max(_INITIALIZATION_ROWS, self._grid_slot_count)
+
     def initialize_weights(self, data: Optional[cp.ndarray] = None) -> cp.ndarray:
         """
         Initialize weights for MST topology
@@ -255,13 +261,10 @@ class MSTTopology(SOMTopology):
                 data_np = data.get()
             else:
                 data_np = np.asarray(data)
-            if data_np.shape[0] == 0:
-                data_for_init = data_np
-            else:
-                if grid_slots > data_np.shape[0]:
-                    repeat_factor = int(np.ceil(grid_slots / data_np.shape[0]))
-                    data_np = np.tile(data_np, (repeat_factor, 1))
-                data_for_init = data_np[:grid_slots]
+            if 0 < data_np.shape[0] < grid_slots:
+                repeat_factor = int(np.ceil(grid_slots / data_np.shape[0]))
+                data_np = np.tile(data_np, (repeat_factor, 1))[:grid_slots]
+            data_for_init = data_np
 
         if self.initialization_method == "pca" and data_for_init is not None:
             if self.verbose:

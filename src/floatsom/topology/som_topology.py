@@ -36,6 +36,11 @@ class SOMTopology(ABC):
         self.reformed_type = None
     
     @property
+    def initialization_sample_rows(self) -> Optional[int]:
+        """Maximum number of data rows for the initialization; None gives all rows."""
+        return None
+
+    @property
     @abstractmethod
     def name(self) -> str:
         """Get the name of this topology strategy"""
