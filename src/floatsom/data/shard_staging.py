@@ -47,6 +47,7 @@ def stage_fast_array_slice(
     folder_existed = os.path.exists(local_store_path)
     source_store = FastArrayStore(source_path, mode="r")
     local_store = FastArrayStore(local_store_path, mode="w")
+    arr = None
 
     try:
         shard_shape = source_store.mmap_array[start_idx:end_idx].shape
@@ -108,12 +109,13 @@ def stage_fast_array_slice(
         arr.flush()
     except Exception:
         # Close the memory map first. A failed copy must not stay on the local disk.
+        created = arr is not None
         arr = None
         local_store.close()
         if folder_existed:
             # The folder can hold other files. Remove only the files of this copy.
             for partial in (local_store.data_file, local_store.metadata_file):
-                if os.path.exists(partial):
+                if created and os.path.exists(partial):
                     os.remove(partial)
         else:
             shutil.rmtree(local_store_path, ignore_errors=True)
