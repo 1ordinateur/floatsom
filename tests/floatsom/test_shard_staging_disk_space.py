@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import namedtuple
 import errno
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -52,8 +53,8 @@ def test_stage_zarr_slice_raises_when_disk_insufficient(tmp_path, monkeypatch):
         )
 
 
-class _FullDisk:
-    """An executor whose copy stops because the disk is full."""
+class _FailingExecutor:
+    """An executor whose copy stops after the first block."""
 
     def __init__(self, **_kwargs):
         pass
@@ -87,7 +88,7 @@ def _fast_slice(tmp_path, **options):
 def test_a_failed_fast_copy_removes_the_partial_shard(tmp_path):
     from floatsom.data.fast_array_store import FastArrayStore
 
-    source, target, data, stage = _fast_slice(tmp_path, executor_cls=_FullDisk)
+    source, target, data, stage = _fast_slice(tmp_path, executor_cls=_FailingExecutor)
     with pytest.raises(OSError) as error:
         stage()
     assert error.value.errno == errno.ENOSPC
@@ -105,3 +106,53 @@ def test_a_complete_fast_copy_keeps_the_shard(tmp_path):
     store = FastArrayStore(target, mode="r")
     np.testing.assert_array_equal(store.mmap_array, data[20:120])
     store.close()
+
+
+def test_a_failed_fast_copy_keeps_a_folder_that_existed(tmp_path):
+    _source, target, _data, stage = _fast_slice(tmp_path, executor_cls=_FailingExecutor)
+    os.makedirs(target)
+    other = os.path.join(target, "user.txt")
+    with open(other, "w") as handle:
+        handle.write("keep")
+    with pytest.raises(OSError):
+        stage()
+    assert os.listdir(target) == ["user.txt"]
+
+
+_REAL_FULL_DISK = """
+import errno, os, sys, numpy as np
+from floatsom.data.fast_array_store import FastArrayStore
+from floatsom.data.shard_staging import stage_fast_array_slice
+disk, source, workers = sys.argv[1], sys.argv[2], int(sys.argv[3])
+store = FastArrayStore(source, mode="w")
+store.create(shape=(1_000_000, 2), dtype=np.float32, chunks=(1000, 2))[:] = 1
+store.close()
+try:
+    stage_fast_array_slice(source_path=source, local_store_path=os.path.join(disk, "shard_0"),
+        start_idx=0, end_idx=1_000_000, loader_chunk_size=1000, copy_workers=workers)
+except OSError as error:
+    assert error.errno == errno.ENOSPC, error
+    assert os.listdir(disk) == [], os.listdir(disk)
+    print("CLEAN")
+"""
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_a_real_full_disk_gives_an_error_and_no_partial_shard(tmp_path, workers):
+    """A write to a memory map on a full disk stops the process, so the space is reserved first."""
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    namespace = ["unshare", "-rm", "sh", "-c"]
+    try:
+        available = subprocess.run([*namespace, f"mount -t tmpfs -o size=4m tmpfs '{disk}'"], capture_output=True)
+    except FileNotFoundError:
+        pytest.skip("unshare is not available")
+    if available.returncode:
+        pytest.skip("this host does not let a user mount a small file system")
+    script = tmp_path / "fill.py"
+    script.write_text(_REAL_FULL_DISK)
+    command = (f"mount -t tmpfs -o size=4m tmpfs '{disk}' && "
+               f"'{sys.executable}' '{script}' '{disk}' '{tmp_path / 'source.fast'}' {workers}")
+    result = subprocess.run([*namespace, command], capture_output=True, text=True,
+                            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert (result.returncode, result.stdout.strip()) == (0, "CLEAN"), result.stderr

@@ -1,5 +1,6 @@
 """The PCA initialization must see rows from the full dataset, not only the first rows."""
 
+import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -245,14 +246,17 @@ def test_the_density_start_asks_for_one_row_for_each_grid_slot(topology_type):
 @pytest.mark.parametrize("limit,free_rows,expected", [
     (2_000, 1_000, 300), (200, 1_000, 200), (None, 1_000, 300), (2_000, 100_000, 2_000), (2_000, 1, 1),
 ])
-def test_a_gpu_sample_obeys_the_free_memory_limit(tmp_path, monkeypatch, limit, free_rows, expected):
+def test_a_gpu_sample_obeys_the_free_memory_limit(tmp_path, monkeypatch, caplog, limit, free_rows, expected):
     """Only 30 % of the free GPU memory is for the rows; the PCA needs the remainder."""
     source = _npy_source(_indexed_rows(5_000), tmp_path)
     bytes_per_row = 2 * 4
     monkeypatch.setattr(
         cp.cuda, "Device", lambda: SimpleNamespace(mem_info=(free_rows * bytes_per_row, 10**9)))
     monkeypatch.setattr(cp, "asarray", np.asarray)
-    assert len(source.get_initialization_sample(limit)) == expected
+    with caplog.at_level(logging.WARNING):
+        assert len(source.get_initialization_sample(limit)) == expected
+    warned = any("free GPU memory" in record.getMessage() for record in caplog.records)
+    assert warned is (limit is not None and expected < limit)
 
 
 def test_a_host_sample_does_not_read_the_gpu_memory(tmp_path, monkeypatch):
@@ -262,3 +266,13 @@ def test_a_host_sample_does_not_read_the_gpu_memory(tmp_path, monkeypatch):
     source = _npy_source(_indexed_rows(5_000), tmp_path)
     monkeypatch.setattr(cp.cuda, "Device", no_device)
     assert len(source.get_initialization_sample(2_000, use_gpu=False)) == 2_000
+
+
+def test_the_gpu_limit_counts_the_bytes_of_the_data_type(tmp_path, monkeypatch):
+    path = tmp_path / "data.npy"
+    np.save(path, _indexed_rows(5_000).astype(np.float64))
+    monkeypatch.setattr(cp.cuda, "Device", lambda: SimpleNamespace(mem_info=(16_000, 10**9)))
+    monkeypatch.setattr(cp, "asarray", np.asarray)
+    sample = FileDataSource(str(path)).get_initialization_sample(2_000)
+    assert sample.dtype == np.float64
+    assert sample.nbytes == 4_800  # 30 % of the free memory
