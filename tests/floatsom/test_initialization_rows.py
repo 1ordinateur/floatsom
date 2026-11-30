@@ -214,7 +214,7 @@ def test_a_map_with_more_nodes_than_the_limit_gets_one_row_for_each_node():
 
     assert MSTTopology(num_nodes=16, input_dim=4, seed=0).initialization_sample_rows == 100_000
     topology = MSTTopology.__new__(MSTTopology)
-    topology._grid_slot_count = 250_000
+    topology._grid_slot_count, topology.initialization_method = 250_000, "pca"
     assert topology.initialization_sample_rows == 250_000
 
 

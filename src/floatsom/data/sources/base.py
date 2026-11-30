@@ -36,22 +36,24 @@ class DataSource(ABC):
     def _sample_rows(self, data: Any, count: int) -> Any:
         """Take ``count`` rows in seeded blocks that span all rows of ``data``.
 
-        The sample is contiguous blocks, thus a chunked store reads only a
-        bounded number of chunks. The rows stay in order and do not repeat.
+        The sample is contiguous blocks, thus a chunked store reads a bounded
+        number of chunks. The rows stay in order and do not repeat. The blocks
+        can start at each spare row, thus a seed can reach each row.
         """
         spare = int(data.shape[0]) - count
         if spare <= 0:
             return data[:]
         blocks = min(_INITIALIZATION_BLOCKS, count)
-        edges = np.arange(blocks + 1) * count // blocks
-        random_values = np.random.default_rng(self.initialization_seed).random(blocks)
-        offsets = ((np.arange(blocks) + random_values) / blocks * (spare + 1)).astype(np.int64)
-        offsets = np.minimum(offsets, spare)
-        parts = [
-            data[int(offset + start):int(offset + stop)]
-            for offset, start, stop in zip(offsets, edges[:-1], edges[1:])
-        ]
-        return (cp if isinstance(parts[0], cp.ndarray) else np).concatenate(parts)
+        steps = np.arange(blocks + 1)
+        offset_limits = steps * spare // blocks
+        offsets = np.random.default_rng(self.initialization_seed).integers(
+            offset_limits[:-1], offset_limits[1:], endpoint=True
+        )
+        rows = np.arange(count) + np.repeat(offsets, np.diff(steps * count // blocks))
+        if isinstance(data, cp.ndarray):
+            return data[cp.asarray(rows)]
+        # A Zarr array decodes each chunk one time only through ``oindex``.
+        return getattr(data, "oindex", data)[rows]
 
     @staticmethod
     def _validate_max_samples(max_samples: Optional[int]) -> Optional[int]:

@@ -228,7 +228,12 @@ class MSTTopology(SOMTopology):
     
     @property
     def initialization_sample_rows(self) -> int:
-        """Bound the host copy of the data; keep one row for each grid slot."""
+        """Bound the host copy of the data; keep one row for each grid slot.
+
+        The cost of the density start increases with the square of the row count.
+        """
+        if self.initialization_method == "pca_density":
+            return self._grid_slot_count
         return max(_INITIALIZATION_ROWS, self._grid_slot_count)
 
     def initialize_weights(self, data: Optional[cp.ndarray] = None) -> cp.ndarray:
