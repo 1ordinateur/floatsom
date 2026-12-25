@@ -57,6 +57,17 @@ class _Uploads(list):
         return [copy() for _, copy in self if copy() is not None]
 
 
+def _release_finished_copies():
+    """Let CuPy release the host arrays of its finished copies.
+
+    CuPy can keep the host array of an asynchronous copy until its next copy or this call. On ROCm 6
+    and later, CuPy 14 does this for all host arrays, because it reads their memory as pinned.
+    """
+    cp.cuda.get_current_stream().synchronize()
+    cp.get_default_pinned_memory_pool().free_all_blocks()
+    gc.collect()
+
+
 @pytest.fixture
 def uploads(monkeypatch):
     record, asarray = _Uploads(), cp.asarray
@@ -155,6 +166,7 @@ def test_a_failed_training_releases_the_rows(place, error, uploads, monkeypatch)
     del rows
     assert len(uploads) == 1
     assert uploads.alive() == []
+    _release_finished_copies()
     assert host() is None
 
 
@@ -163,7 +175,7 @@ def test_a_trained_som_does_not_keep_the_host_rows():
     som.train(rows)
     host = weakref.ref(rows)
     del rows
-    gc.collect()
+    _release_finished_copies()
     assert host() is None
 
 
