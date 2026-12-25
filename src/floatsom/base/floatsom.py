@@ -502,6 +502,7 @@ class FloatSOM(InferenceMixin):
         # Cleanup components
         if hasattr(self, 'data_source'):
             self.data_source.cleanup()
+            del self.data_source  # An array source keeps the training rows in memory.
         
         if self.verbose:
             logger.info(f"Training completed: {training_stats['iterations_completed']} iterations, "
@@ -531,6 +532,7 @@ class FloatSOM(InferenceMixin):
                 self.data_source.cleanup()
             except Exception as exc:
                 cleanup_errors.append(f"data source cleanup failed: {exc}")
+            del self.data_source
 
         if cleanup_errors:
             logger.warning(
