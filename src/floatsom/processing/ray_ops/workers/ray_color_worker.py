@@ -1424,7 +1424,7 @@ class RayColorWorker(RayPipelineBaseWorker):
         # Get the actual total samples across all GPUs by allreducing the count
         # This ensures all GPUs use the same normalization factor
         samples_start = time.perf_counter()
-        sample_count = cp.array([n_color_samples], dtype=cp.int32)
+        sample_count = cp.array([n_color_samples], dtype=cp.int64)
         collective.allreduce(
             sample_count,
             group_name=self.collective_group,

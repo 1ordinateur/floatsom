@@ -896,7 +896,7 @@ class RayBatchWorker(RayPipelineBaseWorker):
                     timings[f"chunks_{key}"] = value
 
             sample_count_allreduce_start = time.perf_counter() if timings is not None else None
-            sample_count = cp.array([int(local_samples_count)], dtype=cp.int32)
+            sample_count = cp.array([int(local_samples_count)], dtype=cp.int64)
             collective.allreduce(
                 sample_count,
                 group_name=self.collective_group,
