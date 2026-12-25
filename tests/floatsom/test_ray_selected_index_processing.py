@@ -434,7 +434,12 @@ def test_batch_worker_async_failure_raises_without_sync_fallback():
         worker._load_chunk_async_to_gpu(0)
 
 
-def test_batch_worker_process_iteration_normalizes_by_allreduced_sample_count(monkeypatch):
+# Two workers with this count together have more rows than an int32 can hold.
+LARGE_LOCAL_COUNT = 1_100_000_000
+
+
+@pytest.mark.parametrize("local_count", [3, LARGE_LOCAL_COUNT])
+def test_batch_worker_process_iteration_normalizes_by_allreduced_sample_count(monkeypatch, local_count):
     worker = _make_batch_worker()
     worker.collective_group = "test_group"
     worker._configure_async_loader_for_selected_mode = lambda _selected_mode: None
@@ -443,7 +448,7 @@ def test_batch_worker_process_iteration_normalizes_by_allreduced_sample_count(mo
         lambda _params, _topology_data, timings=None: (
             cp.zeros_like(worker.gpu_weights),
             cp.zeros(worker.gpu_weights.shape[0], dtype=worker.gpu_weights.dtype),
-            3,
+            local_count,
         )
     )
     worker._apply_nccl_reduction = lambda _updates, _influence: None
@@ -485,8 +490,43 @@ def test_batch_worker_process_iteration_normalizes_by_allreduced_sample_count(mo
         is_first_iteration=False,
     )
 
-    assert captured["total_samples"] == 6
-    assert result["samples_processed"] == 3
+    assert captured["total_samples"] == 2 * local_count
+    assert result["samples_processed"] == local_count
+
+
+@pytest.mark.parametrize("local_count", [3, LARGE_LOCAL_COUNT])
+def test_color_worker_normalizes_by_allreduced_sample_count(monkeypatch, local_count):
+    worker = _make_color_worker()
+    worker.collective_group = "test_group"
+    worker.collective_barriers_enabled = lambda: False
+    worker.influence_matrix = cp.ones((5, 5), dtype=cp.float32)
+    worker.delta_weights = None
+    worker._iteration_total_samples = 4 * local_count
+    config = SimpleNamespace(
+        normalization="none", norm_alpha=0.5, norm_clamp_factor=0.1, norm_percentile=95.0,
+        norm_max_update_threshold=1.0, training_progress=0.0, current_epoch=0, total_epochs=1,
+    )
+    worker.params = SimpleNamespace(
+        processing_config=config, current_learning_rate=0.1, current_momentum=0.0,
+    )
+    captured: dict[str, int] = {}
+
+    def _fake_normalization(*, accumulated_summed_updates, original_batch_size, **_kwargs):
+        captured["total_samples"] = original_batch_size
+        return cp.ones_like(accumulated_summed_updates)
+
+    monkeypatch.setattr(color_module, "apply_normalization", _fake_normalization)
+    monkeypatch.setattr(
+        color_module.collective,
+        "allreduce",
+        lambda tensor, **_kwargs: tensor.__setitem__(slice(None), tensor * 2),
+    )
+
+    worker._apply_weight_updates(cp.zeros((5, 3), dtype=cp.float32), cp.zeros(5, dtype=cp.float32), local_count)
+
+    assert captured["total_samples"] == 2 * local_count
+    # The update has the weight of this color set: two of the four parts of the iteration.
+    np.testing.assert_allclose(cp.asnumpy(worker.gpu_weights), 0.5)
 
 
 def test_batch_worker_whole_chunk_random_routes_to_sampled_chunk_order(monkeypatch):
