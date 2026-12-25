@@ -151,9 +151,9 @@ def calculate_rng_gpu(
             blocking = blocking < pairwise_distances
 
             # Exclude k == i and k == j exactly like the CPU implementation.
-            for local_idx, node_idx in enumerate(range(start, stop)):
-                blocking[node_idx, :, local_idx] = False
-                blocking[:, node_idx, local_idx] = False
+            nodes = cp.arange(start, stop)
+            blocking[nodes, :, nodes - start] = False
+            blocking[:, nodes, nodes - start] = False
 
             blocked_pairs = cp.any(blocking, axis=2)
             candidates &= ~blocked_pairs

@@ -76,17 +76,19 @@ def calculate_mst_cpu(distance_matrix: np.ndarray) -> List[Tuple[int, int]]:
     
     mst_edges = []
     
-    # Create list of all edges with weights
-    edges = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            edges.append((distance_matrix[i, j], i, j))
-    
-    # Sort edges by weight
-    edges.sort()
+    # Sort all edges by weight. Equal weights keep the (row, column) order.
+    rows, cols = np.triu_indices(n, k=1)
+    weights = distance_matrix[rows, cols]
+    if np.isnan(weights).any():
+        # argsort moves each NaN to the end. The tuple sort does not, and its order selects the edges.
+        edges = sorted(zip(weights.tolist(), rows.tolist(), cols.tolist()))
+        sorted_pairs = ((u, v) for _, u, v in edges)
+    else:
+        order = np.argsort(weights, kind="stable")
+        sorted_pairs = zip(rows[order].tolist(), cols[order].tolist())
     
     # Kruskal's algorithm
-    for _, u, v in edges:
+    for u, v in sorted_pairs:
         if dsu.union(u, v):
             mst_edges.append((u, v))
             if len(mst_edges) == n - 1:
@@ -631,9 +633,9 @@ class MSTTopology(SOMTopology):
         graph_dist_gpu = cp.full((self.num_nodes, self.num_nodes), cp.inf, dtype=cp.float32)
         cp.fill_diagonal(graph_dist_gpu, 0)
 
-        for u, v in self.mst_edges:
-            graph_dist_gpu[u, v] = 1
-            graph_dist_gpu[v, u] = 1
+        u, v = cp.asarray(np.asarray(self.mst_edges, dtype=np.int64).reshape(-1, 2)).T
+        graph_dist_gpu[u, v] = 1
+        graph_dist_gpu[v, u] = 1
 
         _run_chunked_floyd_warshall_gpu(graph_dist_gpu, row_chunk_size=row_chunk_size)
 
