@@ -252,13 +252,15 @@ class RayBatchProcessor(ProcessingMethod):
 
         # Process iteration on all workers (they read from Zarr via CPU-GPU pipeline)
         submit_start = time.perf_counter()
+        # One stored object for all workers. Ray resolves the reference before the call.
+        topology_ref = ray.put(topology_payload) if should_send_topology else None
         futures = []
         for worker in self.worker_manager.workers:
             driver_submit_ts = time.time() if should_log_timing else None
             futures.append(
                 worker.process_batch_iteration.remote(
                     som_weights if is_first_iteration else None,  # Only send weights on first iteration
-                    topology_payload,
+                    topology_ref,
                     params,
                     self.worker_manager.collective_group_name,
                     selected_indices=selected_indices,  # Pass selected indices
