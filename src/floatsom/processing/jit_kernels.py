@@ -184,6 +184,7 @@ def update_cosine_bmus_kernel(batch, weights, batch_norms, weight_norms, min_dis
         nearest = cp.float32(3.0)  # Larger than each cosine distance
         nearest_node = cp.uint32(0)
         for node_idx in range(jit.threadIdx.y, num_nodes, jit.blockDim.y):
+            # float32 as in the distance matrix: float64 weights give float64 distances, and their ties are different.
             dist = cp.float32(cosine_distance(
                 batch, weights, batch_norms, weight_norms, sample_idx, node_idx, input_dim))
             if dist < nearest or dist != dist:
@@ -378,6 +379,7 @@ def launch_update_cosine_bmus_jit(
     """
     Update min_distances (float32) and bmus with one chunk of nodes, in place.
     The first row of weights is the node first_node. batch_norms already has the minimum epsilon.
+    Without weight_norms, this function calculates them as launch_cosine_distance_jit does.
     """
     if weight_norms is None:
         weight_norms = cp.linalg.norm(weights, axis=1)
