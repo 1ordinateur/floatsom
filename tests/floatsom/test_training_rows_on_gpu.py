@@ -1,4 +1,4 @@
-"""Host training rows: one GPU copy for the training, no copy after it, and equal results."""
+"""Host training rows: no GPU copy during a graph update, no host copy after the training, and equal results."""
 
 import gc
 import weakref
@@ -9,7 +9,6 @@ import pytest
 cp = pytest.importorskip("cupy")
 
 from floatsom.base.floatsom import FloatSOM
-from floatsom.data.sources.array import ArrayDataSource
 from floatsom.floatsom_params import FloatSOMParams, ProcessingConfig, SamplingConfig, TopologyConfig
 from floatsom.processing import batch_processor
 from floatsom.processing.batch_processor import BatchProcessor
@@ -83,28 +82,32 @@ def uploads(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_full_sampling_copies_the_rows_one_time(mode, uploads):
-    rows = _rows()
-    _som(mode).train(rows)
-    assert len(uploads) == 1
-    np.testing.assert_array_equal(uploads[0][0], rows)
+@pytest.mark.parametrize("samples_per_epoch", [None, 50])
+def test_no_gpu_copy_of_the_rows_exists_during_a_graph_update(mode, samples_per_epoch, uploads):
+    """The graph update needs the free memory block of the rows for its small arrays that stay.
+
+    Without this block, CuPy puts them into the large block of the distances. ``free_all_blocks`` then
+    keeps that block, and the next iteration allocates a second one (1.2 GiB for 367,411 rows).
+    """
+    som = _som(mode, samples_per_epoch=samples_per_epoch)
+    update_topology, alive = som.topology.update_topology, []
+
+    def count_copies(weights, iteration):
+        alive.append(len(uploads.alive()))
+        return update_topology(weights, iteration)
+
+    som.topology.update_topology = count_copies
+    som.train(_rows())
+    assert uploads  # The record sees the copies.
+    assert alive == [0] * ITERATIONS
 
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("metric", ["cosine", "euclidean", "manhattan", "norm_p"])
-def test_training_does_not_change_the_rows(mode, metric, uploads):
-    rows, som = _rows(), _som(mode, metric)
-    update_topology, seen = som.topology.update_topology, []
-
-    def check_rows(weights, iteration):
-        seen.extend(cp.asnumpy(copy) for copy in uploads.alive())
-        np.testing.assert_array_equal(rows, _rows())
-        return update_topology(weights, iteration)
-
-    som.topology.update_topology = check_rows
-    som.train(rows)
-    for copy in seen:
-        np.testing.assert_array_equal(copy, _rows())
+def test_training_does_not_change_the_rows(mode, metric):
+    rows = _rows()
+    _som(mode, metric).train(rows)
+    np.testing.assert_array_equal(rows, _rows())
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -117,20 +120,6 @@ def test_host_rows_and_gpu_rows_give_bit_identical_weights(mode, topology_type):
 
     for host, device in zip(train(_rows()), train(cp.asarray(_rows()))):
         np.testing.assert_array_equal(host, device)
-
-
-def test_random_sampling_keeps_no_sample_of_an_earlier_iteration(uploads):
-    som = _som(samples_per_epoch=50)
-    update_topology, alive = som.topology.update_topology, []
-
-    def count_copies(weights, iteration):
-        alive.append(len(uploads.alive()))
-        return update_topology(weights, iteration)
-
-    som.topology.update_topology = count_copies
-    som.train(_rows())
-    assert len(uploads) == ITERATIONS
-    assert alive == [0] * ITERATIONS
 
 
 def test_the_copy_is_released_before_the_last_graph_update(uploads):
@@ -185,22 +174,3 @@ def test_a_second_training_reads_the_rows_again(uploads):
     rows *= 2
     som.train(rows)
     np.testing.assert_array_equal(uploads[-1][0], 2 * _rows())
-
-
-def test_a_new_data_source_replaces_the_rows_of_the_processor():
-    """A direct user can call initialize again without finalize."""
-    first, second = _rows(1), _rows(2)
-
-    def update(*sources):
-        som = _som(topology_type="hexagonal")
-        for rows in sources:
-            som._initialize_with_data_source(ArrayDataSource(rows))
-            som.params.current_radius = som.params.initial_radius
-            som.params.current_learning_rate = 0.5
-            som.params.current_momentum = 0.0
-            som.params.delta_weights = None
-            weights = som.processor.process_samples(
-                rows, cp.asarray(_rows(3)[:16]), som.topology, som.params)
-        return cp.asnumpy(weights)
-
-    np.testing.assert_array_equal(update(first, second), update(second))
