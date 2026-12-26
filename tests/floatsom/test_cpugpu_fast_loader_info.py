@@ -427,6 +427,8 @@ def test_get_chunk_advances_cursor_only_for_consume_intent(monkeypatch):
         SimpleNamespace(
             asarray=lambda array, dtype=None: np.asarray(array, dtype=dtype),
             float32=np.float32,
+            cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(
+                record=lambda: SimpleNamespace(synchronize=lambda: None))),
         ),
     )
 
