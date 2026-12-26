@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("cupy")
-ray = pytest.importorskip("ray")
+pytest.importorskip("ray")
 
 from floatsom.floatsom_params import RayConfig, SamplingConfig
 from floatsom.base.floatsom import FloatSOM
@@ -195,8 +195,7 @@ class _ColorsWorkerManagerStub:
         return [{} for _ in futures]
 
 
-def test_batch_processor_random_subsampling_allows_missing_selected_indices(tmp_path, monkeypatch):
-    monkeypatch.setattr(ray, "put", lambda value: value)  # This test has no Ray cluster.
+def test_batch_processor_random_subsampling_allows_missing_selected_indices(tmp_path):
     processor = RayBatchProcessor(
         batch_config=BatchConfig(batch_mode="full_batch", chunk_size=64, weight_update_frequency=1),
         ray_config=_build_ray_config(tmp_path),
@@ -456,8 +455,7 @@ def test_random_selector_select_returns_selection_result_with_indices_for_arrays
     np.testing.assert_array_equal(extracted, result.indices)
 
 
-def test_batch_processor_accepts_selection_result_for_random_subsampling(tmp_path, monkeypatch):
-    monkeypatch.setattr(ray, "put", lambda value: value)  # This test has no Ray cluster.
+def test_batch_processor_accepts_selection_result_for_random_subsampling(tmp_path):
     processor = RayBatchProcessor(
         batch_config=BatchConfig(batch_mode="full_batch", chunk_size=64, weight_update_frequency=1),
         ray_config=_build_ray_config(tmp_path),
