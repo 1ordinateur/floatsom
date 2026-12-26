@@ -8,6 +8,7 @@ The tests with ``search`` run the real code two times: on a GPU, and on the CPU 
 import importlib
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import ModuleType, SimpleNamespace
 
@@ -22,12 +23,29 @@ pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")  # NumPy: over
 requires_gpu = pytest.mark.skipif(not GPU_AVAILABLE, reason="Requires a GPU")
 
 
+class _StreamModel:
+    """A stream on the CPU: a kernel does not run at its launch. It runs before the next use of CuPy, or in a wait."""
+
+    def __init__(self):
+        self.kernels = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        """The end of the ``with`` statement does not wait, as in CuPy."""
+
+    def synchronize(self):
+        while self.kernels:
+            self.kernels.pop(0)()
+
+
 class _JitModel(ModuleType):
     """``cupyx.jit`` on the CPU: each GPU thread is one Python thread."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, stream):
         super().__init__("cupyx.jit")
-        self.pool, self.block = pool, threading.local()
+        self.pool, self.stream, self.block = pool, stream, threading.local()
         self.blockIdx, self.blockDim, self.threadIdx = threading.local(), threading.local(), threading.local()
 
     def rawkernel(self, *, device=False):
@@ -49,10 +67,10 @@ class _KernelModel:
     def __getitem__(self, launch):
         grid, block = ((*size, 1)[:2] if isinstance(size, tuple) else (size, 1) for size in launch)
 
-        def run(*arguments):
+        def run(arguments):
             for block_index in np.ndindex(int(grid[0]), int(grid[1])):
                 self._run_block(block_index, (int(block[0]), int(block[1])), arguments)
-        return run
+        return lambda *arguments: self.jit.stream.kernels.append(lambda: run(arguments))
 
     def _run_block(self, block_index, size, arguments):
         jit, arrays, barrier = self.jit, {}, threading.Barrier(size[0] * size[1])
@@ -74,20 +92,32 @@ def search(request, monkeypatch):
     """Give the module ``utils`` with CuPy, or with NumPy and the model of ``cupyx.jit``."""
     if request.param == "gpu":
         import cupy
-        yield SimpleNamespace(utils=importlib.import_module("floatsom.processing.utils"), asarray=cupy.asarray)
+
+        def busy_stream():
+            stream = cupy.cuda.Stream(non_blocking=True)
+            stream.launch_host_func(lambda _: time.sleep(0.5), None)
+            return stream
+        yield SimpleNamespace(utils=importlib.import_module("floatsom.processing.utils"), asarray=cupy.asarray,
+                              busy_stream=busy_stream, overwrite=lambda array, values: array.set(values))
         return
     with ThreadPoolExecutor(256) as pool:
-        cupy, cupyx = ModuleType("cupy"), ModuleType("cupyx")
-        cupy.__getattr__ = lambda name: getattr(np, name)
+        cupy, cupyx, stream = ModuleType("cupy"), ModuleType("cupyx"), _StreamModel()
+
+        def numpy_function(name):
+            stream.synchronize()
+            return getattr(np, name)
+        cupy.__getattr__ = numpy_function
         cupy.fuse = lambda function: function
-        cupyx.jit = _JitModel(pool)
+        cupy.cuda = SimpleNamespace(get_current_stream=lambda: stream)
+        cupyx.jit = _JitModel(pool, stream)
         monkeypatch.setitem(sys.modules, "cupy", cupy)
         monkeypatch.setitem(sys.modules, "cupyx", cupyx)
         for name in ("jit_kernels", "utils"):  # monkeypatch puts the original modules back after the test.
             monkeypatch.setattr(floatsom.processing, name, None, raising=False)
             monkeypatch.setitem(sys.modules, f"floatsom.processing.{name}", None)
             del sys.modules[f"floatsom.processing.{name}"]
-        yield SimpleNamespace(utils=importlib.import_module("floatsom.processing.utils"), asarray=np.array)
+        yield SimpleNamespace(utils=importlib.import_module("floatsom.processing.utils"), asarray=np.array,
+                              busy_stream=lambda: stream, overwrite=lambda array, values: np.copyto(array, values))
 
 
 def _host(array):
@@ -148,6 +178,35 @@ def test_known_bmus(search):
     }
     for bmus in _bmus(search, np.array(list(expected), dtype=np.float32), weights, node_chunk_size=2):
         assert bmus.tolist() == list(expected.values())
+
+
+def test_known_distances_with_limits(search):
+    """The norms of the caller give values below 0 and above 2, so that the limits of the distance have an effect."""
+    rows = np.array([[3, 4], [np.nan, 0]], dtype=np.float32)
+    weights = np.array([[3, 4], [4, -3], [-3, -4], [3, 4], [-3, -4], [3, 4]], dtype=np.float32)
+    norms = np.array([5, 5, 5, 2.5, 2.5, 10], dtype=np.float32)  # Nodes 3 and 4 give -1 and 3 without the limits.
+    distances = search.utils.calculate_distances(
+        search.asarray(rows), search.asarray(weights), "cosine", weight_norms=search.asarray(norms))
+    search.utils.cp.cuda.get_current_stream().synchronize()
+    assert _host(distances).tolist() == [[0, 1, 2, 0, 2, 0.5], [1] * 6]
+
+    # The first node wins between equal distances: (nodes, position of the BMU, options)
+    for nodes, bmu, chunk in (([1, 0, 3], 1, 1), ([1, 0, 3], 1, 2), ([4, 2], 0, 1), ([4, 2, 4], 0, 2)):
+        for bmus in _bmus(search, rows, weights[nodes], weight_norms=search.asarray(norms[nodes]), node_chunk_size=chunk):
+            assert bmus.tolist() == [bmu, 0]
+
+
+def test_the_rows_can_change_after_the_search(search):
+    """The Ray workers use the memory of the rows again after ``find_bmus``, thus the search must not read them later."""
+    rows, weights = _values(20, 3), _values(41, 3, seed=1)
+    _, expected = _bmus(search, rows, weights)  # This call also compiles the kernels.
+    batch, weights = search.asarray(rows), search.asarray(weights)
+    stream = search.busy_stream()
+    with stream:
+        bmus = search.utils.find_bmus(batch, weights, metric="cosine", node_chunk_size=20)
+    search.overwrite(batch, rows[::-1].copy())
+    stream.synchronize()
+    np.testing.assert_array_equal(_host(bmus), expected)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])  # The Ray workers have float64 weights.
@@ -246,6 +305,7 @@ if GPU_AVAILABLE:
 
 if GPU_AVAILABLE and RAY_AVAILABLE:
     from .test_ray_inference_metric import one_chunk_worker
+    from .test_ray_selected_index_processing import _make_batch_worker
 
 
 def _som():
@@ -295,3 +355,39 @@ def test_the_ray_inference_worker_gives_the_same_bmus(tmp_path):
     worker.assign_bmus_to_output(weights=weights, output_path=str(path), metric="cosine")
     expected, _ = find_bmus(cp.asarray(rows), cp.asarray(weights), metric="cosine", return_distances=True)
     np.testing.assert_array_equal(np.load(path), _host(expected))
+
+
+def _updates_with_the_async_loader(chunks, *, wait):
+    """Return the sums of the Ray batch worker. Its compute stream is late, or each chunk waits for this stream."""
+    worker = _make_batch_worker()
+    worker.gpu_weights = cp.asarray(_values(961, 5, seed=1))
+    worker.influence_matrix = cp.eye(961, dtype=cp.float32)
+    worker.chunk_size = len(chunks[0])
+    worker.multi_buffering_enabled, worker.multi_buffering_num_buffers, worker.async_mode = True, 3, True
+    worker.compute_stream = cp.cuda.Stream(non_blocking=True)
+    worker.get_num_chunks = lambda: len(chunks)
+
+    def get_chunk(index):
+        if wait:
+            worker.compute_stream.synchronize()
+        else:
+            worker.compute_stream.launch_host_func(lambda _: time.sleep(0.1), None)
+        return chunks[index]
+
+    worker.async_loader = SimpleNamespace(
+        request_priority_chunks=lambda indices: None, get_chunk_when_ready=get_chunk, mark_chunk_done=lambda index: None)
+    params = SimpleNamespace(
+        current_learning_rate=0.5,
+        processing_config=ProcessingConfig(chunk_size=len(chunks[0]), distance_metric="cosine"))
+    updates, influence, samples = worker._process_all_chunks(params, None)
+    assert samples == sum(map(len, chunks))
+    return _host(updates), _host(influence)
+
+
+@pytest.mark.skipif(not (GPU_AVAILABLE and RAY_AVAILABLE), reason="Requires CUDA and Ray")
+def test_the_ray_batch_worker_uses_the_rows_of_each_chunk():
+    """The pool gives the memory of a chunk to a later chunk: the worker must not read the first chunk after that."""
+    chunks = [_values(5000, 5, seed=seed) for seed in range(9)]
+    expected = _updates_with_the_async_loader(chunks, wait=True)
+    for result, value in zip(_updates_with_the_async_loader(chunks, wait=False), expected):
+        np.testing.assert_array_equal(result, value)
