@@ -28,7 +28,10 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 class CPUGPUFastLoader:
     """High-performance loader with predictive prefetching for known chunk order"""
-    
+
+    # The end of the last copy that get_chunk started. It reads pinned buffer 0.
+    _chunk_copied = None
+
     def __init__(self, array_path: str = None, chunk_size: int = None,
                  randomize_chunks: bool = True, random_seed: Optional[int] = None,
                  prefetch_buffer_size: int = 6, worker_id: int = 0,
@@ -586,10 +589,14 @@ class CPUGPUFastLoader:
         else:
             pinned_view = pinned_buffer_flat[:actual_samples]
         
+        # cp.asarray does not wait for its copy: the GPU can still read the last chunk from this buffer.
+        if self._chunk_copied is not None:
+            self._chunk_copied.synchronize()
         pinned_view[:] = chunk_data
         
         # Transfer to GPU
         gpu_data = cp.asarray(pinned_view, dtype=cp.float32)
+        self._chunk_copied = cp.cuda.get_current_stream().record()
         
         # Create chunk info
         chunk_info = {

@@ -224,6 +224,7 @@ class InferenceMixin:
             cp.empty(chunk_size, dtype=cp.int32),
             cp.empty(chunk_size, dtype=cp.int32),
         ]
+        uploaded = [None, None]  # The end of the last upload to each buffer.
         use_pinned = zarr_output_array is not None
         if use_pinned:
             pinned_stride = np.dtype(np.int32).itemsize * chunk_size
@@ -245,6 +246,7 @@ class InferenceMixin:
             )
             actual_chunk_size = min(chunk_size, n_samples)
             buffers[0][:actual_chunk_size] = chunk_data[:actual_chunk_size]
+            uploaded[0] = transfer_stream.record()
 
         for chunk_idx in range(total_chunks):
             buf_idx = chunk_idx % 2
@@ -268,7 +270,9 @@ class InferenceMixin:
                     )
                     next_size = min(chunk_size, n_samples - (chunk_idx + 1) * chunk_size)
                     buffers[next_buf_idx][:next_size] = next_chunk[:next_size]
+                    uploaded[next_buf_idx] = transfer_stream.record()
 
+            compute_stream.wait_event(uploaded[buf_idx])
             with compute_stream:
                 chunk_buffer = buffers[buf_idx][:actual_size]
                 bmu_indices = self.predict(chunk_buffer)
