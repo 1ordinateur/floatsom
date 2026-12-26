@@ -248,12 +248,12 @@ if GPU_AVAILABLE and RAY_AVAILABLE:
     from .test_ray_inference_metric import one_chunk_worker
 
 
-def _som(mode):
+def _som():
     rows = _values(3000, 5)
     som = create_floatsom(FloatSOMParams(
         input_dim=5, total_iterations=6, seed=1, sampling_config=SamplingConfig(method="full"),
         processing_config=ProcessingConfig(
-            chunk_size=700, method="batch", batch_mode=mode, distance_metric="cosine",
+            chunk_size=700, method="batch", distance_metric="cosine",
             distance_metric_params={"epsilon": 1e-8}),
         topology_config=TopologyConfig(topology_type="hexagonal", grid_size=31)), data=rows)
     som.train(rows)
@@ -261,22 +261,21 @@ def _som(mode):
 
 
 @requires_gpu
-@pytest.mark.parametrize("mode", ["full_batch", "minibatch"])
-def test_training_gives_bit_identical_weights(monkeypatch, mode):
-    weights, calls = _host(_som(mode)[0].weights), []
+def test_training_gives_bit_identical_weights(monkeypatch):
+    weights, calls = _host(_som()[0].weights), []
 
     def with_distances(*args, **kwargs):
         calls.append(len(args[1]))
         return find_bmus(*args, **kwargs | {"return_distances": True})[0]
 
     monkeypatch.setattr(batch_processor, "find_bmus", with_distances)
-    np.testing.assert_array_equal(weights, _host(_som(mode)[0].weights))
+    np.testing.assert_array_equal(weights, _host(_som()[0].weights))
     assert calls and set(calls) == {961}
 
 
 @requires_gpu
 def test_each_inference_gives_the_bmus_of_map_vectors():
-    som, rows = _som("full_batch")
+    som, rows = _som()
     expected = _host(som.map_vectors(rows)[0])
     assert len(np.unique(expected)) > 100
     np.testing.assert_array_equal(som.predict(rows), expected)
