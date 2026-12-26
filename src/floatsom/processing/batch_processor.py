@@ -24,10 +24,6 @@ class BatchProcessor(ProcessingMethod):
     Supports full batch mode or minibatch mode
     """
     
-    # The rows of the data source, and their GPU copy. Both exist only during a training.
-    _source_rows = None
-    _gpu_rows = None
-    
     def __init__(self, batch_config: BatchConfig):
         """
         Initialize batch processor for single-GPU training.
@@ -65,16 +61,6 @@ class BatchProcessor(ProcessingMethod):
         # Store params for later use
         self.params = params
         self.verbose = params.verbose
-        self.finalize()
-        self._source_rows = data_source.get_reference()
-    
-    def _rows_on_gpu(self, samples):
-        """Return the samples on the GPU. Copy the rows of the data source only one time."""
-        if samples is not self._source_rows:
-            return cp.asarray(samples)
-        if self._gpu_rows is None:
-            self._gpu_rows = cp.asarray(samples)
-        return self._gpu_rows
     
     def process_samples(self, samples, som_weights, topology, params):
         """
@@ -112,7 +98,9 @@ class BatchProcessor(ProcessingMethod):
         """
         Process entire batch using memory-efficient chunking that avoids creating full influence matrix
         """
-        samples = self._rows_on_gpu(samples)
+        # Ensure inputs are CuPy arrays
+        if not isinstance(samples, cp.ndarray):
+            samples = cp.asarray(samples)
         
         n_samples = samples.shape[0]
         chunk_size = self.chunk_size  # Use configured chunk size
@@ -175,7 +163,9 @@ class BatchProcessor(ProcessingMethod):
         momentum_coefficient = params.current_momentum
         delta_weights = params.delta_weights
         
-        samples = self._rows_on_gpu(samples)
+        # Ensure inputs are CuPy arrays
+        if not isinstance(samples, cp.ndarray):
+            samples = cp.asarray(samples)
         
         n_samples = samples.shape[0]
         current_weights = som_weights.copy()
@@ -300,13 +290,7 @@ class BatchProcessor(ProcessingMethod):
         else:
             return updated_weights
     
-    def finalize(self):
-        """Release the training rows before the last graph update and the inference."""
-        self._source_rows = None
-        self._gpu_rows = None
-    
     def cleanup(self):
         """Clean up resources"""
-        self.finalize()
         # Clear GPU memory
         cp.get_default_memory_pool().free_all_blocks()
