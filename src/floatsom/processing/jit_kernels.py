@@ -66,6 +66,33 @@ def manhattan_distance_kernel(batch, weights, distances, batch_size, num_nodes, 
         distances[sample_idx, node_idx] = dist
 
 
+@jit.rawkernel(device=True)
+def cosine_distance(batch, weights, batch_norms, weight_norms, sample_idx, node_idx, input_dim):
+    """Return the cosine distance of one sample and one node. The two cosine kernels use it."""
+    dot_product = 0.0
+    for d in range(input_dim):
+        dot_product += batch[sample_idx, d] * weights[node_idx, d]
+
+    # Normalize and compute cosine distance
+    batch_norm = batch_norms[sample_idx]
+    weight_norm = weight_norms[node_idx]
+
+    # Avoid division by zero. Divide by each norm: a product of two
+    # small norms can underflow, and small parallel vectors must give 0.
+    if batch_norm > 0.0 and weight_norm > 0.0:
+        cosine_sim = dot_product / batch_norm / weight_norm
+        # Cosine distance = 1 - cosine_similarity
+        # Clamp to [0, 2] range
+        dist = 1.0 - cosine_sim
+        if dist < 0.0:
+            dist = 0.0
+        elif dist > 2.0:
+            dist = 2.0
+    else:
+        dist = 1.0
+    return dist
+
+
 @jit.rawkernel()
 def cosine_distance_kernel(batch, weights, batch_norms, weight_norms, distances, 
                           batch_size, num_nodes, input_dim):
@@ -77,28 +104,8 @@ def cosine_distance_kernel(batch, weights, batch_norms, weight_norms, distances,
     node_idx = jit.blockIdx.y * jit.blockDim.y + jit.threadIdx.y
     
     if sample_idx < batch_size and node_idx < num_nodes:
-        dot_product = 0.0
-        for d in range(input_dim):
-            dot_product += batch[sample_idx, d] * weights[node_idx, d]
-        
-        # Normalize and compute cosine distance
-        batch_norm = batch_norms[sample_idx]
-        weight_norm = weight_norms[node_idx]
-        
-        # Avoid division by zero. Divide by each norm: a product of two
-        # small norms can underflow, and small parallel vectors must give 0.
-        if batch_norm > 0.0 and weight_norm > 0.0:
-            cosine_sim = dot_product / batch_norm / weight_norm
-            # Cosine distance = 1 - cosine_similarity
-            # Clamp to [0, 2] range
-            dist = 1.0 - cosine_sim
-            if dist < 0.0:
-                dist = 0.0
-            elif dist > 2.0:
-                dist = 2.0
-            distances[sample_idx, node_idx] = dist
-        else:
-            distances[sample_idx, node_idx] = 1.0
+        distances[sample_idx, node_idx] = cosine_distance(
+            batch, weights, batch_norms, weight_norms, sample_idx, node_idx, input_dim)
 
 
 @jit.rawkernel()
@@ -155,6 +162,48 @@ def find_bmus_kernel(batch, weights, bmus, min_distances,
         # Store results
         bmus[sample_idx] = min_idx
         min_distances[sample_idx] = math.sqrt(min_dist)
+
+
+@jit.rawkernel()
+def update_cosine_bmus_kernel(batch, weights, batch_norms, weight_norms, min_distances, bmus,
+                              first_node, batch_size, num_nodes, input_dim):
+    """
+    Update the BMU of each sample with one chunk of nodes, without a distance matrix.
+
+    A block has 16 samples x 16 threads, as cosine_distance_kernel. The threads of one sample
+    share its nodes. Then the first thread compares their results.
+    The result is equal to cp.argmin of the matrix: the first node wins between equal distances.
+    A NaN distance wins, and thus the chunk does not change the BMU of the sample.
+    """
+    sample_idx = jit.blockIdx.x * jit.blockDim.x + jit.threadIdx.x
+    slot = jit.threadIdx.y * jit.blockDim.x + jit.threadIdx.x
+    slot_distances = jit.shared_memory(cp.float32, 256)
+    slot_nodes = jit.shared_memory(cp.uint32, 256)
+
+    if sample_idx < batch_size:
+        nearest = cp.float32(3.0)  # Larger than each cosine distance
+        nearest_node = cp.uint32(0)
+        for node_idx in range(jit.threadIdx.y, num_nodes, jit.blockDim.y):
+            dist = cp.float32(cosine_distance(
+                batch, weights, batch_norms, weight_norms, sample_idx, node_idx, input_dim))
+            if dist < nearest or dist != dist:
+                nearest = dist
+                nearest_node = node_idx
+        slot_distances[slot] = nearest
+        slot_nodes[slot] = nearest_node
+
+    jit.syncthreads()
+
+    if sample_idx < batch_size and jit.threadIdx.y == 0:
+        for other in range(slot + jit.blockDim.x, 256, jit.blockDim.x):
+            dist = slot_distances[other]
+            node_idx = slot_nodes[other]
+            if dist < nearest or dist != dist or (dist == nearest and node_idx < nearest_node):
+                nearest = dist
+                nearest_node = node_idx
+        if nearest < min_distances[sample_idx]:
+            min_distances[sample_idx] = nearest
+            bmus[sample_idx] = first_node + nearest_node
 
 
 # ==================== UPDATE CALCULATION KERNELS ====================
@@ -314,6 +363,29 @@ def launch_cosine_distance_jit(
     )
 
     return distances
+
+
+def launch_update_cosine_bmus_jit(
+    batch: cp.ndarray,
+    weights: cp.ndarray,
+    batch_norms: cp.ndarray,
+    min_distances: cp.ndarray,
+    bmus: cp.ndarray,
+    first_node: int,
+    epsilon: float,
+    weight_norms: cp.ndarray | None,
+) -> None:
+    """
+    Update min_distances (float32) and bmus with one chunk of nodes, in place.
+    The first row of weights is the node first_node. batch_norms already has the minimum epsilon.
+    """
+    if weight_norms is None:
+        weight_norms = cp.linalg.norm(weights, axis=1)
+
+    update_cosine_bmus_kernel[(batch.shape[0] + 15) // 16, (16, 16)](
+        batch, weights, batch_norms, cp.maximum(weight_norms, epsilon), min_distances, bmus,
+        cp.uint32(first_node), cp.uint32(batch.shape[0]), cp.uint32(weights.shape[0]), cp.uint32(batch.shape[1])
+    )
 
 
 def launch_partial_updates_jit(batch: cp.ndarray, influence: cp.ndarray, 
