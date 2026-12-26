@@ -15,6 +15,7 @@ from .jit_kernels import (
     launch_manhattan_distance_jit,
     launch_norm_p_distance_jit,
     launch_cosine_distance_jit,
+    launch_update_cosine_bmus_jit,
     launch_partial_updates_jit
 )
 from .processing_params import validate_norm_p
@@ -237,6 +238,16 @@ def _find_bmus_core(batch: cp.ndarray, weights: cp.ndarray, verbose: bool = Fals
                 weight_norms = metric_kwargs_chunk.get('weight_norms')
                 if weight_norms is not None:
                     metric_kwargs_chunk['weight_norms'] = weight_norms[chunk_start:chunk_end]
+                if not return_distances:
+                    # One kernel finds the BMUs without the distance matrix. A map with one node chunk keeps the
+                    # matrix (below): its argmin gives a NaN distance a different effect, and the BMUs must not change.
+                    launch_update_cosine_bmus_jit(
+                        batch, weight_chunk, batch_norms, min_distances, bmus, chunk_start, eps,
+                        metric_kwargs_chunk.get('weight_norms'))
+                    # Wait for the kernel, as the Boolean masks below do. After this function, a Ray worker can
+                    # write new rows to the memory of batch on a different stream.
+                    cp.cuda.get_current_stream().synchronize()
+                    continue
             chunk_apply_sqrt = apply_sqrt
             if metric == "euclidean":
                 chunk_apply_sqrt = False
