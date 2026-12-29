@@ -35,6 +35,11 @@ def _worker(nodes, buffered, chunk_size=ROWS, rows=CHUNKS * ROWS):
         cp.cuda.get_current_stream().synchronize()
         return buffer[:len(chunk)]
 
+    def load_multi_buffered(index, prefetch_indices):
+        # The production loader also waits for the kernels that read the last rows of the buffer.
+        worker.compute_stream.synchronize()
+        return load(index), {}
+
     worker.worker_id, worker.chunk_size, worker.data = 0, chunk_size, data
     worker.multi_buffering_enabled, worker.multi_buffering_num_buffers = buffered, 1
     worker.compute_stream = cp.cuda.Stream(non_blocking=True)
@@ -42,7 +47,7 @@ def _worker(nodes, buffered, chunk_size=ROWS, rows=CHUNKS * ROWS):
     worker.influence_matrix = cp.asarray(np.random.default_rng(1).random((nodes, nodes), dtype=np.float32))
     worker.get_num_chunks = lambda: -(-rows // ROWS)
     worker.load_chunk = load
-    worker.load_chunk_multi_buffered = lambda index, prefetch_indices: (load(index), {})
+    worker.load_chunk_multi_buffered = load_multi_buffered
     worker._using_async_loader = lambda: False
     return worker
 
