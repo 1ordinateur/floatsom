@@ -1,5 +1,5 @@
 """
-Batch processor - simple batch processing without color set complexity
+Batch processor - simple batch processing
 Supports both single-GPU and multi-GPU (Ray) processing
 """
 
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 class BatchProcessor(ProcessingMethod):
     """
-    Simple batch processing without color set restrictions
+    Simple batch processing
     Supports full batch mode or minibatch mode
     """
     
@@ -32,7 +32,6 @@ class BatchProcessor(ProcessingMethod):
             batch_config: BatchConfig with batch processing parameters
         """
         super().__init__()
-        self.selector_callback = None  # Will be set by FloatSOM if HDSSSOM is used
         
         # Store batch configuration
         self.batch_config = batch_config
@@ -41,12 +40,6 @@ class BatchProcessor(ProcessingMethod):
         self.verbose = False  # Will be set from params in initialize
         
         logger.info(f"BatchProcessor initialized for single-GPU training (mode: {self.mode}, chunk_size: {self.chunk_size})")
-    
-    def set_selector_callback(self, callback):
-        """
-        Set callback function for HDSSSOM metadata updates
-        """
-        self.selector_callback = callback
     
     def initialize(self, som_weights, topology, params, data_source):
         """
@@ -178,11 +171,7 @@ class BatchProcessor(ProcessingMethod):
             minibatch = samples[i:end_idx]
             
             # Find BMUs for minibatch
-            bmus, distances = self._find_bmus_batch(minibatch, current_weights, params)
-            
-            # Update selector metadata if HDSSSOM is being used
-            if self.selector_callback is not None:
-                self.selector_callback(minibatch, bmus, distances)
+            bmus, _ = self._find_bmus_batch(minibatch, current_weights, params)
             
             # Use the precomputed full influence matrix; chunked BMU indexing happens downstream.
             influence_matrix = topology.get_precomputed_influence_matrix(radius, 'gaussian')

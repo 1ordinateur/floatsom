@@ -35,8 +35,22 @@ _VALID_REFORM_DELAUNAY_BACKENDS = {"cupyx", "local"}
 # FloatSOMParams fields that hold training state, not settings.
 _RUNTIME_FIELDS = frozenset({
     "current_radius", "current_learning_rate", "current_iteration", "current_momentum",
-    "delta_weights", "selector_callback", "bmu_scheduler",
+    "delta_weights",
 })
+# Settings of the removed "hdsssom" and "colors" methods. Saved settings of older
+# versions name them for each method, and no other method used them.
+REMOVED_SETTINGS = {
+    "sampling_config": frozenset({
+        "block_size", "p_block_difficulty", "p_exemplar_difficulty", "alpha",
+        "min_blocks_to_select", "enable_dynamic_lr", "lr_min", "lr_max",
+    }),
+    "processing_config": frozenset({
+        "processing_mode", "sample_order", "max_rounds", "num_color_sets", "color_set_algorithm",
+        "scale_color_updates_by_fraction", "recompute_bmus_per_color_set", "enable_adaptive_bmu",
+        "bmu_recalc_initial", "bmu_recalc_decay_type", "bmu_recalc_min_samples",
+    }),
+    "ray_config": frozenset({"color_stage_timeout_s", "iteration_timeout_max_retries"}),
+}
 
 
 @lru_cache(maxsize=1)
@@ -70,23 +84,11 @@ def resolve_contextual_floatsom_defaults(
 class SamplingConfig:
     """Configuration for sample selection methods"""
     # General sampling parameters
-    method: str = "full"  # Options: "full", "random", "hdsssom"
+    method: str = "full"  # Options: "full", "random"
     samples_per_epoch: Optional[int] = None  # Auto-calculate as % of dataset if None
     target_proportion: float = 0.1 # If we are subsampling, this is the target size as a fraction of the dataset. Only used if samples_per_epoch is not specified
     random_seed: Optional[int] = None
     whole_chunk_random: bool = False
-    
-    # HDSSSOM-specific parameters
-    block_size: int = 1000
-    p_block_difficulty: float = 0.9  # Probability of difficulty-based block selection
-    p_exemplar_difficulty: float = 0.7  # Probability of difficulty-based exemplar selection
-    alpha: float = 0.9  # Difficulty smoothing factor for exponential moving average
-    min_blocks_to_select: int = 1  # Minimum number of blocks to select
-    
-    # Dynamic learning rate based on difficulty
-    enable_dynamic_lr: bool = False
-    lr_min: float = 0.001
-    lr_max: float = 0.1
     
     # Convergence detection
     enable_adaptive_stopping: bool = False
@@ -114,11 +116,6 @@ class RayConfig:
     # back to a processor-defined safe default timeout to avoid unbounded waits.
     # Increase for legitimately slow iterations.
     iteration_timeout_s: float = 0.0
-    # Local per-stage timeout used by colour workers for gather/sync waits.
-    # Non-positive values inherit `iteration_timeout_s`; if that is also
-    # non-positive, workers use a safe internal default.
-    color_stage_timeout_s: float = 0.0
-    iteration_timeout_max_retries: int = 1  # Number of hard-reset retries before failing
 
     # Hygiene: ensure worker-local scratch does not accumulate across runs.
     wipe_local_storage_on_start: bool = True
@@ -154,7 +151,7 @@ class ProcessingConfig:
     """Configuration for processing methods"""
     # General processing parameters
     chunk_size: Optional[int] = None  # None -> 50_000
-    method: str = "batch"  # Options: "colors", "batch"
+    method: str = "batch"  # Options: "batch"
     
     # Distance metric configuration
     distance_metric: str = "euclidean"  # Options: "euclidean", "cosine", "manhattan", "norm_p"
@@ -170,27 +167,8 @@ class ProcessingConfig:
     momentum_decay_type: str = "exponential"  # Options: "exponential", "linear", "fixed", "inverse", "sigmoid"
     enable_adaptive_momentum: bool = False  # Adaptive momentum based on weight change consistency
     
-    # Colors processing parameters
     use_gpu: bool = True
-    processing_mode: str = "equal_sized"  # Options: "equal_sized", "batch_all"
-    sample_order: str = "random"  # Options: "random", "strided"
-    max_rounds: int = 1
-    num_color_sets: Optional[int] = None  # Auto-detect if None
-    color_set_algorithm: str = "greedy_balanced"  # Options: "systematic", "greedy_balanced"
-    # When True, scale each color-set update by (color_set_samples / iteration_samples)
-    # to emulate minibatch-equivalent aggregate update magnitude.
-    # Set False for legacy non-scaled color updates.
-    scale_color_updates_by_fraction: bool = True
-    # Recompute BMUs before each color-set update (uses latest weights).
-    # This reduces stale-BMU drift but increases runtime.
-    recompute_bmus_per_color_set: bool = False
-    
-    
-    enable_adaptive_bmu: bool = True
-    bmu_recalc_initial: Optional[int] = None  # Initial number of recalcs per iteration
-    bmu_recalc_decay_type: str = 'exponential'  # Options: "exponential", "linear", "sigmoid", "gaussian", "asymptotic"
-    bmu_recalc_min_samples: int = 1000  # Minimum samples to enable adaptive BMU
-    
+
     # Influence function parameters
     influence_type: str = "gaussian"  # Options: "gaussian", "bubble", "mexican_hat", "triangle"
     influence_params: Dict[str, Any] = field(default_factory=dict)  # e.g., {"std_coeff": 0.5, "compact_support": True}
@@ -238,22 +216,7 @@ class ProcessingConfig:
 
         self.enable_multi_buffering = validate_multi_buffering_buffers(self.enable_multi_buffering)
 
-        method = (self.method or "").lower()
-        if method == 'colors' and self.chunk_size is not None and self.chunk_size > 1_000_000:
-            original_chunk_size = self.chunk_size
-            self.chunk_size = 1_000_000
-            # Guard runtime stability by preventing enormous color processing batches
-            logger.info(
-                "Capped colors chunk_size from %d to %d to respect deployment limit",
-                original_chunk_size,
-                self.chunk_size,
-            )
-
         if self.use_sparse_influence:
-            if method != "batch":
-                raise ValueError(
-                    "Sparse influence is only supported for 'batch' processing."
-                )
             influence_type = (self.influence_type or "").lower()
             if influence_type not in {"gaussian", "bubble", "mexican_hat"}:
                 raise ValueError(
@@ -353,8 +316,6 @@ class FloatSOMParams:
     current_iteration: Optional[int] = None
     current_momentum: Optional[float] = None
     delta_weights: Optional[Any] = None
-    selector_callback: Optional[Any] = None
-    bmu_scheduler: Optional[Any] = None
 
     # Named profile fills omitted values; explicit parameters still take precedence.
     defaults_profile: str = "library"
@@ -435,12 +396,12 @@ class FloatSOMParams:
             raise ValueError("final_radius must be positive")
         
         # Validate sampling method
-        valid_sampling_methods = ["full", "random", "hdsssom"]
+        valid_sampling_methods = ["full", "random"]
         if self.sampling_config.method not in valid_sampling_methods:
             raise ValueError(f"Invalid sampling method: {self.sampling_config.method}. Must be one of {valid_sampling_methods}")
         
         # Validate processing method
-        valid_processing_methods = ["colors", "batch"]
+        valid_processing_methods = ["batch"]
         if self.processing_config.method not in valid_processing_methods:
             raise ValueError(f"Invalid processing method: {self.processing_config.method}. Must be one of {valid_processing_methods}")
         
@@ -474,52 +435,11 @@ class FloatSOMParams:
             topology_upper = self.topology_config.topology_type.upper()
             raise ValueError(f"Toroidal topology is not supported for {topology_upper} topology")
         
-        # Validate HDSSSOM parameters
-        if self.sampling_config.method == "hdsssom":
-            if not (0 <= self.sampling_config.p_block_difficulty <= 1):
-                raise ValueError("p_block_difficulty must be between 0 and 1")
-            if not (0 <= self.sampling_config.p_exemplar_difficulty <= 1):
-                raise ValueError("p_exemplar_difficulty must be between 0 and 1")
-            if not (0 < self.sampling_config.alpha <= 1):
-                raise ValueError("alpha must be between 0 and 1")
-
         if self.sampling_config.whole_chunk_random:
             if self.sampling_config.method != "random":
                 raise ValueError(
                     "whole_chunk_random requires sampling_config.method='random'"
                 )
-            if self.processing_config.method != "batch":
-                raise ValueError(
-                    "whole_chunk_random requires processing_config.method='batch'"
-                )
-        
-        # Validate processing config
-        if self.processing_config.method == "colors":
-            valid_processing_modes = ["equal_sized", "batch_all"]
-            if self.processing_config.processing_mode not in valid_processing_modes:
-                raise ValueError(f"Invalid processing_mode: {self.processing_config.processing_mode}")
-            
-            valid_sample_orders = ["random", "strided"]
-            if self.processing_config.sample_order not in valid_sample_orders:
-                raise ValueError(f"Invalid sample_order: {self.processing_config.sample_order}")
-            
-            # Validate BMU recalculation parameters
-            if self.processing_config.enable_adaptive_bmu:
-                valid_bmu_decay_types = ["exponential", "linear", "sigmoid", "gaussian", "asymptotic"]
-                if self.processing_config.bmu_recalc_decay_type not in valid_bmu_decay_types:
-                    raise ValueError(f"Invalid bmu_recalc_decay_type: {self.processing_config.bmu_recalc_decay_type}")
-                
-                if self.processing_config.bmu_recalc_min_samples < 1:
-                    raise ValueError("bmu_recalc_min_samples must be >= 1")
-            
-            # Validate color set algorithm
-            valid_color_algorithms = ["systematic", "greedy_balanced"]
-            if self.processing_config.color_set_algorithm not in valid_color_algorithms:
-                raise ValueError(f"Invalid color_set_algorithm: {self.processing_config.color_set_algorithm}")
-            
-            # Validate max_rounds
-            if self.processing_config.max_rounds < 1:
-                raise ValueError("max_rounds must be >= 1")
         
         # Validate normalization
         valid_normalizations = [
@@ -578,28 +498,6 @@ class FloatSOMParams:
             if self.processing_config.norm_max_update_threshold <= 0:
                 raise ValueError("norm_max_update_threshold must be positive")
         
-        # Validate topology-algorithm compatibility
-        if self.processing_config.method == "colors":
-            # Check if color set algorithm is compatible with topology
-            if self.topology_config.topology_type == "hexagonal":
-                # Greedy balanced works best for hexagonal due to topology-agnostic approach
-                if self.processing_config.color_set_algorithm == "systematic":
-                    warnings.warn(
-                        "Systematic color set algorithm may not be optimal for hexagonal topology. "
-                        "Consider using 'greedy_balanced' for better performance with hexagonal grids."
-                    )
-            elif self.topology_config.topology_type == "mst":
-                # MST topology requires special handling
-                warnings.warn(
-                    "Color set processing with MST topology is experimental. "
-                    "The dynamic nature of MST may affect color set stability."
-                )
-            elif self.topology_config.topology_type == "rng":
-                warnings.warn(
-                    "Color set processing with RNG topology is experimental. "
-                    "The dynamic nature of RNG may affect color set stability."
-                )
-        
         # Validate momentum parameters
         if self.processing_config.enable_momentum:
             if not (0 <= self.processing_config.initial_momentum <= 1):
@@ -650,9 +548,10 @@ class FloatSOMParams:
         """Build params from a nested dict, for example ``json.load`` output.
 
         Omitted settings get their usual defaults. An unknown setting raises
-        ValueError, with the nearest valid name.
+        ValueError, with the nearest valid name. The settings in
+        ``REMOVED_SETTINGS`` are dropped, so that older saved settings load.
         """
-        return dataclass_from_dict(cls, data, exclude=_RUNTIME_FIELDS)
+        return dataclass_from_dict(cls, data, exclude=_RUNTIME_FIELDS, removed=REMOVED_SETTINGS)
 
     def get_architecture_summary(self) -> str:
         """Get summary of the selected FloatSOM architecture"""

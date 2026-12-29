@@ -6,7 +6,6 @@ from floatsom.base.floatsom import FloatSOM
 from floatsom.topology.topology_factory import create_topology
 from floatsom.sampling.full_selector import FullSelector
 from floatsom.sampling.random_selector import RandomSelector
-from floatsom.sampling.hdsssom_selector import HDSSSOMSelector
 from floatsom.processing.processor_factory import ProcessorFactory
 
 
@@ -36,8 +35,6 @@ def create_floatsom(params, data=None):
         selector = FullSelector()
     elif sampling_method == 'random':
         selector = RandomSelector(params.sampling_config)
-    elif sampling_method == 'hdsssom':
-        selector = HDSSSOMSelector(params.sampling_config)
     else:
         raise ValueError(f"Unknown sampling method: {sampling_method}")
     
@@ -55,14 +52,14 @@ def get_available_sampling_methods():
     """
     Return list of available sampling methods
     """
-    return ['full', 'random', 'hdsssom']
+    return ['full', 'random']
 
 
 def get_available_processing_methods():
     """
     Return list of available processing methods
     """
-    return ['colors', 'batch']
+    return ['batch']
 
 
 def get_available_topology_types():
@@ -74,7 +71,7 @@ def get_available_topology_types():
 
 def create_floatsom_matrix(base_params, data=None):
     """
-    Create all 9 combinations of sampling × processing methods for testing
+    Create all combinations of sampling × processing methods for testing
     
     Args:
         base_params: Base FloatSOMParams to use as template

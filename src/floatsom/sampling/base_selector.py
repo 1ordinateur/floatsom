@@ -95,12 +95,6 @@ class SampleSelector(ABC):
         """
         pass
     
-    def update_metadata(self, selected_samples, bmus, distances=None):
-        """
-        Optional metadata update after BMU calculation
-        """
-        pass
-    
     def initialize_with_data_source(self, data_source):
         """
         Initialize selector with DataSource abstraction

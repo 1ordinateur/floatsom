@@ -3,8 +3,8 @@ Processing-specific parameter dataclasses
 Centralizes all processor configurations in the processing module
 """
 
-from dataclasses import dataclass, field
-from typing import Optional, Any, List, Tuple
+from dataclasses import dataclass
+from typing import Optional, Any, Tuple
 import math
 import warnings
 
@@ -14,7 +14,6 @@ from .._optional_dependencies import require_cupy
 
 
 _AUTO_CHUNK_BATCH_BASE_SAMPLES = 500_000
-_AUTO_CHUNK_COLORS_BASE_SAMPLES = 500_000
 _AUTO_CHUNK_BASE_DIMENSION = 50
 _AUTO_CHUNK_MIN_SAMPLES = 10_000
 _AUTO_CHUNK_REFERENCE_VRAM_MIB = 32 * 1024
@@ -99,11 +98,11 @@ def _validate_auto_chunk_input(input_dim: int) -> None:
         raise ValueError("input_dim must be a positive integer")
 
 
-def _calculate_auto_chunk_size(
+def calculate_auto_chunk_size(
     input_dim: int,
-    base_samples: int,
     visible_vram_mib: Optional[int] = None,
 ) -> int:
+    """Return the chunk size for the visible GPU memory and the number of features."""
     _validate_auto_chunk_input(input_dim)
 
     resolved_vram_mib = (
@@ -116,24 +115,13 @@ def _calculate_auto_chunk_size(
 
     # Scale the baseline chunk cap linearly with available VRAM.
     vram_scaled_base = int(
-        round(base_samples * resolved_vram_mib / _AUTO_CHUNK_REFERENCE_VRAM_MIB)
+        round(_AUTO_CHUNK_BATCH_BASE_SAMPLES * resolved_vram_mib / _AUTO_CHUNK_REFERENCE_VRAM_MIB)
     )
     vram_scaled_base = max(_AUTO_CHUNK_MIN_SAMPLES, vram_scaled_base)
 
     # Keep the dimension-based scaling, then apply the VRAM-scaled cap.
     dim_scaled = int(round(vram_scaled_base * _AUTO_CHUNK_BASE_DIMENSION / input_dim))
     return max(_AUTO_CHUNK_MIN_SAMPLES, min(vram_scaled_base, dim_scaled))
-
-
-def calculate_auto_chunk_size_for_method(input_dim: int, processing_method: Optional[str]) -> int:
-    """Return the auto-scaled chunk size based on processing method."""
-    method = (processing_method or "").lower()
-    base_samples = (
-        _AUTO_CHUNK_COLORS_BASE_SAMPLES
-        if method == "colors"
-        else _AUTO_CHUNK_BATCH_BASE_SAMPLES
-    )
-    return _calculate_auto_chunk_size(input_dim, base_samples)
 
 
 @dataclass
@@ -173,54 +161,6 @@ class BatchConfig:
     batch_mode: str = "full_batch"  # Options: "full_batch", "minibatch"
     chunk_size: Optional[int] = None  # Must be provided explicitly (also used as minibatch size in minibatch mode)
     weight_update_frequency: int = 10  # Accumulate updates every N chunks to reduce memory overhead
-
-# ==================== COLORS PROCESSING ====================
-
-@dataclass
-class ColorsConfig:
-    """Configuration specifically for colors processing
-    
-    IMPORTANT CONSTRAINT: For performance, ensure chunk_size >= total_samples/max_rounds
-    This ensures num_chunks <= max_rounds, preventing excessive chunk reloading.
-    """
-    processing_mode: str = "equal_sized"  # "equal_sized" or "batch_all"
-    max_rounds: int = 4
-    sample_order: str = "random"  # "strided" or "random"
-    color_set_algorithm: str = "greedy_balanced"
-    num_color_sets: Optional[int] = None
-    chunk_size: Optional[int] = None  # Must be provided explicitly
-                                      # Minimum: total_samples/max_rounds (enforced at runtime)
-    
-    # Adaptive BMU parameters
-    enable_adaptive_bmu: bool = True
-    bmu_recalc_initial: Optional[int] = None
-    bmu_recalc_decay_type: str = 'exponential'
-    bmu_recalc_min_samples: int = 1000
-    recompute_bmus_per_color_set: bool = False
-
-@dataclass
-class ColorStepParams:
-    """Parameters for a single color processing step"""
-    radius: float
-    learning_rate: float
-    momentum: float = 0.0
-    delta_weights: Optional[Any] = None
-    color_sets: List[Any] = field(default_factory=list)
-    round_number: int = 0
-    total_rounds: int = 1
-    normalization: str = "xpysom"
-    total_samples: int = 0
-    # Include normalization parameters
-    norm_alpha: Optional[float] = None
-    norm_clamp_factor: Optional[float] = None
-    virtual_ratio: float = 0.5
-    norm_percentile: Optional[float] = None
-    norm_max_update_threshold: Optional[float] = None
-    training_progress: Optional[float] = None
-    current_epoch: Optional[int] = None
-    total_epochs: Optional[int] = None
-    distance_metric: Optional[Any] = None  # DistanceMetric instance
-    neighborhood_function: Optional[Any] = None  # NeighborhoodFunction instance
 
 # ==================== WORKER PROFILING CONFIGURATION ====================
 

@@ -40,15 +40,6 @@ class ProcessingMethod(ABC):
         """
         pass
     
-    def set_selector_callback(self, callback):
-        """
-        Set callback function for selector metadata updates (used by HDSSSOM)
-        
-        Args:
-            callback: Function to call with (samples, bmus, distances) for metadata updates
-        """
-        pass
-
     def supports_selection_result(self) -> bool:
         """
         Whether process_samples accepts sampling.base_selector.SelectionResult directly.

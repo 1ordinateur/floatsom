@@ -9,7 +9,7 @@ import logging
 from .._optional_dependencies import require_ray
 from .base_processor import ProcessingMethod
 from ..floatsom_params import RayConfig, ProcessingConfig
-from .processing_params import BatchConfig, ColorsConfig, ChunkingConfig
+from .processing_params import BatchConfig, ChunkingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ class ProcessorFactory:
             n_nodes: Optional number of SOM nodes for chunk size calculation
             
         Returns:
-            ProcessingMethod implementation (BatchProcessor, ColorsProcessor, etc.)
+            ProcessingMethod implementation (BatchProcessor or RayBatchProcessor)
             
         Raises:
             ValueError: If processing method is not supported
@@ -66,8 +66,6 @@ class ProcessorFactory:
         
         if method == "batch":
             return ProcessorFactory._create_batch_processor(processing_config, n_features, n_nodes)
-        elif method == "colors":
-            return ProcessorFactory._create_colors_processor(processing_config, n_features, n_nodes)
         else:
             raise ValueError(f"Unknown processing method: {method}")
     
@@ -110,54 +108,6 @@ class ProcessorFactory:
         from .batch_processor import BatchProcessor
         logger.info("Creating BatchProcessor for single-GPU training")
         return BatchProcessor(batch_config)
-    
-    @staticmethod
-    def _create_colors_processor(config: ProcessingConfig,
-                                n_features: Optional[int] = None,
-                                n_nodes: Optional[int] = None) -> ProcessingMethod:
-        """
-        Create colors processor - either single-GPU or multi-GPU Ray version.
-        
-        Args:
-            config: ProcessingConfig with colors parameters
-            n_features: Optional number of features for chunk size calculation
-            n_nodes: Optional number of SOM nodes for chunk size calculation
-            
-        Returns:
-            ColorsProcessor or RayColorsProcessor instance
-        """
-        # Chunk size must be explicitly provided
-        chunk_size = config.chunk_size
-        if chunk_size is None:
-            raise ValueError("chunk_size must be explicitly provided in ProcessingConfig")
-
-        # Create ColorsConfig from ProcessingConfig with guaranteed chunk_size
-        colors_config = ColorsConfig(
-            processing_mode=config.processing_mode,
-            max_rounds=config.max_rounds,
-            sample_order=config.sample_order,
-            color_set_algorithm=config.color_set_algorithm,
-            num_color_sets=config.num_color_sets,
-            chunk_size=chunk_size,
-            enable_adaptive_bmu=config.enable_adaptive_bmu,
-            bmu_recalc_initial=config.bmu_recalc_initial,
-            bmu_recalc_decay_type=config.bmu_recalc_decay_type,
-            bmu_recalc_min_samples=config.bmu_recalc_min_samples,
-            recompute_bmus_per_color_set=config.recompute_bmus_per_color_set,
-        )
-        
-        # Check if Ray multi-GPU is requested
-        if config.ray_config is not None:
-            require_ray()
-            from .ray_ops.ray_colors_processor import RayColorsProcessor
-            logger.info("Creating RayColorsProcessor for multi-GPU training")
-            return RayColorsProcessor(colors_config, config.ray_config, config)
-        
-        # Create standard colors processor
-        ProcessorFactory._assert_local_gpu_available(config)
-        from .colors_processor import ColorsProcessor
-        logger.info("Creating ColorsProcessor for single-GPU training")
-        return ColorsProcessor(colors_config)
     
     @staticmethod
     def create_from_params(params) -> ProcessingMethod:

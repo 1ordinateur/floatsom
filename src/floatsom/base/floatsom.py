@@ -56,8 +56,8 @@ class FloatSOM(InferenceMixin):
         Initialize FloatSOM with pluggable components
         
         Args:
-            selector: SampleSelector implementation (e.g., random, HDSSSOM)
-            processor: ProcessingMethod implementation (e.g., colors, batch)
+            selector: SampleSelector implementation (e.g., full, random)
+            processor: ProcessingMethod implementation (e.g., batch)
             topology: SOMTopology implementation (e.g., grid, hexagonal, MST)
             params: FloatSOMParams configuration
             data_source_factory: Optional factory for creating data sources (DI)
@@ -730,11 +730,6 @@ class FloatSOM(InferenceMixin):
         if hasattr(self.selector, 'total_samples') and hasattr(self.processor, 'worker_manager'):
             if hasattr(self.processor.worker_manager, 'total_samples'):
                 self.selector.total_samples = self.processor.worker_manager.total_samples
-        
-        # Set up HDSSSOM callback if selector supports it
-        if self.params.sampling_config.method == "hdsssom":
-            if hasattr(self.processor, 'set_selector_callback'):
-                self.processor.set_selector_callback(self.selector.update_metadata)
         
         if self.verbose:
             logger.info(f"Initialized {self.topology.total_nodes} nodes with {n_features} features")

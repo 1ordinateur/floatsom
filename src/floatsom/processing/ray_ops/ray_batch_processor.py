@@ -52,9 +52,6 @@ class RayBatchProcessor(ProcessingMethod):
             processing_config=processing_config
         )
         
-        # Selector callback for HDSSSOM support
-        self.selector_callback = None
-
         # Avoid shipping large topology objects every iteration (multi-node perf).
         self._send_topology_next = False
                 
@@ -75,12 +72,6 @@ class RayBatchProcessor(ProcessingMethod):
         if str(sampling_method).lower() != "random":
             return False
         return isinstance(data_reference, str)
-    
-    def set_selector_callback(self, callback):
-        """
-        Set callback function for HDSSSOM metadata updates
-        """
-        self.selector_callback = callback
     
     def initialize(self, som_weights, topology, params, data_source):
         """
@@ -133,15 +124,7 @@ class RayBatchProcessor(ProcessingMethod):
         
         # Extract selector-provided global row indices when available.
         selected_indices = extract_selected_indices(samples)
-        if selected_indices is not None:
-            selected_unique = np.unique(np.asarray(selected_indices, dtype=np.int64))
-            selected_total = int(selected_unique.size)
-            params.total_selected_samples = selected_total
-            params.selected_total_samples = selected_total
-        else:
-            params.total_selected_samples = None
-            params.selected_total_samples = None
-        
+
         # Pass params object directly to workers
         # Workers will access params.current_radius, params.current_learning_rate, etc.
         # Add total_samples from worker manager

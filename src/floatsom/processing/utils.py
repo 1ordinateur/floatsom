@@ -161,7 +161,7 @@ def find_bmus(batch: cp.ndarray, weights: cp.ndarray, verbose: bool = False,
         batch: Input batch of shape (batch_size, input_dim)
         weights: SOM weights of shape (total_nodes, input_dim)
         verbose: Print progress information
-        return_distances: Also return distances for HDSSSOM difficulty tracking
+        return_distances: Also return the distance of each sample to its BMU
         chunk_size: Optional chunk size for memory management (None = no chunking)
         metric: Distance metric name ("euclidean", "cosine", "manhattan", "norm_p")
         **metric_kwargs: Additional parameters for the distance metric
@@ -281,7 +281,7 @@ def _find_bmus_core(batch: cp.ndarray, weights: cp.ndarray, verbose: bool = Fals
     bmus = cp.argmin(distances, axis=1)
     
     if return_distances:
-        # Get the minimum distances for HDSSSOM difficulty tracking
+        # Get the minimum distances
         row_indices = cp.arange(batch_size)
         min_distances = distances[row_indices, bmus]
         if metric == "euclidean" and apply_sqrt:
@@ -517,26 +517,6 @@ def apply_normalization(accumulated_summed_updates: cp.ndarray,
             normalized_updates = cp.clip(normalized_updates, -norm_max_update_threshold, norm_max_update_threshold)
     
     return normalized_updates
-
-
-def create_strided_indices(total_samples: int, num_rounds: int) -> cp.ndarray:
-    """
-    Create strided indices for deterministic load distribution
-    
-    Args:
-        total_samples: Total number of samples
-        num_rounds: Number of rounds to distribute over
-        
-    Returns:
-        Strided indices array
-    """
-    # Vectorized creation: create all indices at once
-    all_indices = cp.arange(total_samples)
-    round_assignments = all_indices % num_rounds
-    
-    # Sort indices by their round assignment to get strided pattern
-    sorted_order = cp.argsort(round_assignments)
-    return all_indices[sorted_order]
 
 
 def get_chunked_influence(influence_map: cp.ndarray, batch_bmus: cp.ndarray, 
@@ -956,8 +936,7 @@ def update_weights_vectorized(data: cp.ndarray, bmus: cp.ndarray, influence_matr
                              weights: cp.ndarray, 
                              training_params: 'TrainingStepParams',
                              chunk_size: int = 1000,
-                             verbose: bool = False, 
-                             selector_callback=None) -> Tuple[cp.ndarray, cp.ndarray]:
+                             verbose: bool = False) -> Tuple[cp.ndarray, cp.ndarray]:
     """
     Vectorized weight update for batch of samples using optimized parallel processing.
     Uses the full influence matrix and lets compute_weight_updates handle efficient chunked lookups.
@@ -970,7 +949,6 @@ def update_weights_vectorized(data: cp.ndarray, bmus: cp.ndarray, influence_matr
         training_params: TrainingStepParams object containing all training parameters
         chunk_size: Chunk size for processing
         verbose: Print progress information
-        selector_callback: Optional callback function for selector metadata updates
         
     Returns:
         tuple: (updated_weights, new_delta_weights)
@@ -988,7 +966,7 @@ def update_weights_vectorized(data: cp.ndarray, bmus: cp.ndarray, influence_matr
     current_epoch = training_params.current_epoch
     total_epochs = training_params.total_epochs
     virtual_ratio = training_params.virtual_ratio
-    total_color_set_samples = training_params.total_samples
+    total_samples = training_params.total_samples
     
     # Set defaults for parameters not provided in training_params
     if momentum_coefficient is None:
@@ -1039,11 +1017,11 @@ def update_weights_vectorized(data: cp.ndarray, bmus: cp.ndarray, influence_matr
         )
     
     # Step 2: Apply normalization
-    # Use total color set samples for normalization (not just the chunk size)
+    # Use the total samples for normalization (not just the chunk size)
     normalized_updates = apply_normalization(
         accumulated_summed_updates=accumulated_summed_updates,
         accumulated_influence_sum=accumulated_influence_sum,
-        original_batch_size=total_color_set_samples,
+        original_batch_size=total_samples,
         normalization=normalization,
         learning_rate=learning_rate,
         current_weights=weights,

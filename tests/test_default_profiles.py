@@ -43,7 +43,7 @@ def test_profile_resolution_normalizes_names_and_returns_independent_values():
     raw = load_profile("publication")
     raw["full"]["rng"].clear()
     assert load_profile("publication")["full"]["rng"]
-    assert resolve_profile_defaults("hdsssom", "grid", "publication") == {}
+    assert resolve_profile_defaults("full", "grid", "publication") == {}
 
 
 def test_invalid_profiles_fail_clearly():

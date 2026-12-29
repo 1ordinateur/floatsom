@@ -61,7 +61,6 @@ class AsyncChunkLoader:
         self.chunk_states = [ChunkState.NOT_STARTED] * total_chunks
         self.chunk_data: Dict[int, np.ndarray] = {}
         self.chunk_info: Dict[int, ChunkInfo] = {}
-        self.chunk_offsets: Dict[int, np.ndarray] = {}
         
         # Thread safety
         self.state_lock = threading.Lock()
@@ -190,20 +189,6 @@ class AsyncChunkLoader:
         for chunk_idx_int in to_enqueue:
             self._enqueue_chunk(chunk_idx_int, priority=0)
 
-    def set_chunk_order(self, order: List[int]) -> None:
-        """Requeue remaining chunks according to the provided order."""
-        with self.state_lock:
-            new_queue = queue.PriorityQueue()
-            counter = 0
-            for idx in order:
-                state = self.chunk_states[idx]
-                if state == ChunkState.NOT_STARTED:
-                    counter += 1
-                    new_queue.put((1, counter, idx))
-            self.loading_queue = new_queue
-            self.chunk_order = order
-            self._queue_counter = counter
-
     def _get_data_array(self):
         """Get cached data array, dereferencing Ray object only once"""
         if self.cached_data_array is None:
@@ -240,7 +225,6 @@ class AsyncChunkLoader:
             desired = max(1, int(round(total_rows * self.sampling_fraction)))
 
         if desired >= total_rows:
-            selected = np.arange(total_rows, dtype=np.int32)
             result = base
         else:
             seed = (
@@ -252,10 +236,8 @@ class AsyncChunkLoader:
             rng = np.random.default_rng(seed)
             indices = rng.choice(total_rows, size=desired, replace=False)
             indices.sort()
-            selected = indices.astype(np.int32, copy=False)
-            result = base[selected].copy()
+            result = base[indices].copy()
 
-        self.chunk_offsets[chunk_idx] = selected
         self.chunk_request_counter += 1
         return result
     
@@ -474,39 +456,8 @@ class AsyncChunkLoader:
                 self.chunk_states[chunk_idx] = ChunkState.DONE
                 if not self.ram_mode and chunk_idx in self.chunk_data:
                     del self.chunk_data[chunk_idx]
-                if not self.ram_mode and chunk_idx in self.chunk_offsets:
-                    del self.chunk_offsets[chunk_idx]
                 self.memory_semaphore.release()
-    def get_chunk_view_for_color(self, chunk_idx: int) -> np.ndarray:
-        """Return a NumPy view of the chunk for colour gathering."""
-        with self.state_lock:
-            chunk_data = self.chunk_data.get(chunk_idx)
-            if chunk_data is not None:
-                return chunk_data
 
-        data_array = self._get_data_array()
-        chunk_start = self.global_start + (chunk_idx * self.chunk_size)
-        chunk_end = min(chunk_start + self.chunk_size, self.global_end)
-        return data_array[chunk_start:chunk_end]
-
-    def get_chunk_selection_offsets(self, chunk_idx: int) -> np.ndarray:
-        """Return the original row offsets selected for the processed chunk."""
-        offsets = self.chunk_offsets.get(chunk_idx)
-        if offsets is not None:
-            return offsets
-        array = self.chunk_data.get(chunk_idx)
-        if isinstance(array, np.ndarray):
-            length = array.shape[0]
-        else:
-            chunk_start = self.global_start + (chunk_idx * self.chunk_size)
-            chunk_end = min(chunk_start + self.chunk_size, self.global_end)
-            length = chunk_end - chunk_start
-        return np.arange(length, dtype=np.int32)
-
-    def clear_color_cache(self) -> None:
-        # No-op for compatibility with sync loader interface
-        return
-    
     def get_next_ready_chunk(self, timeout: float = 1.0) -> Optional[int]:
         """Get the next chunk index that's ready for processing"""
         try:

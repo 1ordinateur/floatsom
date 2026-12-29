@@ -785,7 +785,7 @@ class RayBatchWorker(RayPipelineBaseWorker):
                     logger.error(f"Worker {self.worker_id}: Start barrier synchronization failed: {e}")
                     raise
 
-            # Cache influence matrix on GPU once per iteration (align with colors worker)
+            # Cache influence matrix on GPU once per iteration
             influence_lookup_start = time.perf_counter() if timings is not None else None
             influence_matrix = topology_data.get_precomputed_influence_matrix(
                 params.current_radius, 'gaussian'
