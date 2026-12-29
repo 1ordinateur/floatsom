@@ -24,6 +24,7 @@ from ...utils import (
     find_bmus,
     compute_weight_updates,
     compute_weight_updates_sparse,
+    influence_buffer_for,
     apply_normalization,
     apply_momentum,
     _ensure_sparse_influence_csr,
@@ -229,6 +230,7 @@ class RayBatchWorker(RayPipelineBaseWorker):
         # Lists to accumulate updates within super-chunks
         super_chunk_updates = []
         super_chunk_influences = []
+        influence_buffer = None
         
         logger.debug(f"Worker {self.worker_id}: Processing {num_chunks} chunks with update frequency {weight_update_frequency}")
         
@@ -300,6 +302,8 @@ class RayBatchWorker(RayPipelineBaseWorker):
                             verbose=False
                         )
                     else:
+                        influence_buffer = influence_buffer_for(
+                            min(len(chunk_data), self.chunk_size or 1000), self.influence_matrix, metric, influence_buffer)
                         chunk_updates, chunk_influence = compute_weight_updates(
                             batch=chunk_data,
                             bmus=bmus,
@@ -308,7 +312,8 @@ class RayBatchWorker(RayPipelineBaseWorker):
                             learning_rate=params.current_learning_rate,
                             apply_lr_in_update=(getattr(processing_config, "normalization", None) != "xpysom"),
                             chunk_size=self.chunk_size or 1000,
-                            verbose=False
+                            verbose=False,
+                            influence_buffer=influence_buffer,
                         )
                     
                     # Add to super-chunk lists instead of accumulating immediately
@@ -394,6 +399,8 @@ class RayBatchWorker(RayPipelineBaseWorker):
                         verbose=False
                     )
                 else:
+                    influence_buffer = influence_buffer_for(
+                        min(len(chunk_data), self.chunk_size or 1000), self.influence_matrix, metric, influence_buffer)
                     chunk_updates, chunk_influence = compute_weight_updates(
                         batch=chunk_data,
                         bmus=bmus,
@@ -402,7 +409,8 @@ class RayBatchWorker(RayPipelineBaseWorker):
                         learning_rate=params.current_learning_rate,
                         apply_lr_in_update=(getattr(processing_config, "normalization", None) != "xpysom"),
                         chunk_size=self.chunk_size or 1000,
-                        verbose=False
+                        verbose=False,
+                        influence_buffer=influence_buffer,
                     )
                 
                 # Add to super-chunk lists instead of accumulating immediately
