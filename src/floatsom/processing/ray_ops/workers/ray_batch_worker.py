@@ -238,6 +238,9 @@ class RayBatchWorker(RayPipelineBaseWorker):
         if self.multi_buffering_enabled:
             # Process with multi-buffering
             num_buffers = int(self.multi_buffering_num_buffers)
+            # The transfer and compute streams do not wait for the default stream. Without this wait, a kernel can read the
+            # influence matrix before its upload ends, and the zeros of a new GPU buffer can delete its rows.
+            cp.cuda.get_current_stream().synchronize()
             for chunk_position, chunk_idx in enumerate(chunk_order):
                 if chunk_position % 10 == 0:
                     logger.info(f"Processing chunk {chunk_position} of {num_chunks}")

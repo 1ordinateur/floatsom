@@ -122,7 +122,7 @@ class RayConfig:
 
     # Timing diagnostics (driver-side INFO logs)
     # Log Ray iteration timing breakdown every N iterations. Values <= 0 disable
-    # periodic logging (iteration 0 is still logged when instrumentation is enabled).
+    # the timing logs of all iterations, also of iteration 0.
     timing_log_every_n_iterations: int = 2
 
     # Warm up NCCL collectives once during initialization. This forces the
