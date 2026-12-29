@@ -21,10 +21,10 @@ Single- versus multi-GPU comparisons need at least two usable GPUs. The test
 fixtures release a Ray instance that they start themselves, and they keep an
 instance that the caller started.
 
-Full-batch parity, random selection and colour processing have separate test
-coverage. Results for one processing mode do not show parity for every
-configuration. The execution-path concordance analysis of the publication
-reports the evaluated full-sampling settings.
+Full-batch parity and random selection have separate test coverage. Results
+for one processing mode do not show parity for every configuration. The
+execution-path concordance analysis of the publication reports the evaluated
+full-sampling settings.
 
 ## Profile history
 

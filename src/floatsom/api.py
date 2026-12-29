@@ -8,7 +8,7 @@ from .base.arrays import as_feature_matrix, count_rows_not_finite, feature_names
 from .base.floatsom import FloatSOM
 from .base.floatsom_factories import create_floatsom
 from .floatsom_params import FloatSOMParams, ProcessingConfig, SamplingConfig, TopologyConfig
-from .processing.processing_params import calculate_auto_chunk_size_for_method
+from .processing.processing_params import calculate_auto_chunk_size
 
 MIN_GRID_SIZE = 2
 MAX_GRID_SIZE = 32
@@ -87,7 +87,7 @@ def train_som(
             "Remove or impute these rows before training."
         )
 
-    chunk_size = min(n_samples, calculate_auto_chunk_size_for_method(n_features, "batch"))
+    chunk_size = min(n_samples, calculate_auto_chunk_size(n_features))
     params = build_params(chunk_size)
     som = create_floatsom(params, data=matrix)
     som.train(matrix)

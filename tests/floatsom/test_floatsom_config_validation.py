@@ -53,24 +53,6 @@ class TestInvalidConfigurationRejection:
                 processing_config=ProcessingConfig(chunk_size=1000),
             )
 
-    def test_whole_chunk_random_requires_batch_processing(self):
-        with pytest.raises(ValueError, match="whole_chunk_random requires processing_config.method='batch'"):
-            FloatSOMParams(
-                input_dim=10,
-                sampling_config=SamplingConfig(
-                    method="random",
-                    whole_chunk_random=True,
-                ),
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000,
-                ),
-            )
-
     def test_enable_multi_buffering_bool_is_not_silent(self):
         with pytest.warns(UserWarning, match="enable_multi_buffering expects an integer"):
             cfg = ProcessingConfig(chunk_size=1000, enable_multi_buffering=True)
@@ -99,101 +81,6 @@ class TestInvalidConfigurationRejection:
                     chunk_size=1000
                 )
             )
-
-    def test_colors_requires_processing_mode(self):
-        """Colors processing with invalid processing_mode should fail."""
-        with pytest.raises(ValueError, match="Invalid processing_mode"):
-            FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="invalid_mode",
-                    chunk_size=1000,
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced"
-                )
-            )
-
-    def test_colors_requires_max_rounds(self):
-        """Colors processing requires max_rounds >= 1."""
-        with pytest.raises(ValueError, match="max_rounds must be >= 1"):
-            FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=0,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000
-                )
-            )
-
-    def test_colors_requires_sample_order(self):
-        """Colors processing requires valid sample_order."""
-        with pytest.raises(ValueError, match="Invalid sample_order"):
-            FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="invalid_order",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000
-                )
-            )
-
-    def test_colors_requires_color_set_algorithm(self):
-        """Colors processing requires valid color_set_algorithm."""
-        with pytest.raises(ValueError, match="Invalid color_set_algorithm"):
-            FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="invalid_algorithm",
-                    chunk_size=1000
-                )
-            )
-
-    def test_hdsssom_requires_alpha_in_bounds(self):
-        """HDSSSOM sampling requires alpha in (0, 1]."""
-        # Test alpha = 0 (invalid)
-        with pytest.raises(ValueError, match="alpha must be between 0 and 1"):
-            FloatSOMParams(
-                input_dim=10,
-                sampling_config=SamplingConfig(
-                    method="hdsssom",
-                    alpha=0.0
-                ),
-                processing_config=ProcessingConfig(chunk_size=1000)
-            )
-
-        # Test alpha > 1 (invalid)
-        with pytest.raises(ValueError, match="alpha must be between 0 and 1"):
-            FloatSOMParams(
-                input_dim=10,
-                sampling_config=SamplingConfig(
-                    method="hdsssom",
-                    alpha=1.5
-                ),
-                processing_config=ProcessingConfig(chunk_size=1000)
-            )
-
-        # Test alpha = 1.0 (valid - boundary)
-        params = FloatSOMParams(
-            input_dim=10,
-            sampling_config=SamplingConfig(
-                method="hdsssom",
-                alpha=1.0
-            ),
-            processing_config=ProcessingConfig(chunk_size=1000)
-        )
-        assert params.sampling_config.alpha == 1.0
 
     def test_hybrid_norm_requires_alpha(self):
         """Hybrid normalization requires norm_alpha parameter."""
@@ -258,39 +145,6 @@ class TestInvalidConfigurationRejection:
 
 class TestSuboptimalConfigurationWarnings:
     """Test that suboptimal configurations generate appropriate warnings."""
-
-    def test_hexagonal_systematic_warns(self):
-        """Hexagonal topology with systematic algorithm should warn."""
-        with pytest.warns(UserWarning, match="Systematic color set algorithm may not be optimal"):
-            FloatSOMParams(
-                input_dim=10,
-                topology_config=TopologyConfig(topology_type="hexagonal"),
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="systematic",
-                    chunk_size=1000
-                )
-            )
-
-    def test_mst_colors_warns(self):
-        """MST topology with colors processing should warn (experimental)."""
-        with pytest.warns(UserWarning, match="Color set processing with MST topology is experimental"):
-            FloatSOMParams(
-                input_dim=10,
-                topology_config=TopologyConfig(topology_type="mst"),
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000
-                )
-            )
-
 
 class TestContextualDefaultsValidation:
     """Test validation for JSON-backed contextual defaults."""
@@ -367,7 +221,7 @@ class TestSamplingMethodValidation:
 
     def test_valid_sampling_methods(self):
         """All valid sampling methods should be accepted."""
-        valid_methods = ["full", "random", "hdsssom"]
+        valid_methods = ["full", "random"]
 
         for method in valid_methods:
             params = FloatSOMParams(
@@ -392,19 +246,10 @@ class TestProcessingMethodValidation:
 
     def test_valid_processing_methods(self):
         """All valid processing methods should be accepted."""
-        valid_methods = ["batch", "colors"]
+        valid_methods = ["batch"]
 
         for method in valid_methods:
             config_kwargs = {"method": method, "chunk_size": 1000}
-
-            # Add required parameters for colors
-            if method == "colors":
-                config_kwargs.update({
-                    "processing_mode": "equal_sized",
-                    "sample_order": "random",
-                    "max_rounds": 1,
-                    "color_set_algorithm": "greedy_balanced"
-                })
 
             params = FloatSOMParams(
                 input_dim=10,

@@ -21,11 +21,9 @@ from floatsom.base.floatsom_factories import create_floatsom
 # Import selector classes
 from floatsom.sampling.full_selector import FullSelector
 from floatsom.sampling.random_selector import RandomSelector
-from floatsom.sampling.hdsssom_selector import HDSSSOMSelector
 
 # Import processor classes
 from floatsom.processing.batch_processor import BatchProcessor
-from floatsom.processing.colors_processor import ColorsProcessor
 
 # Import topology classes
 from floatsom.topology.grid_topology import GridTopology
@@ -64,24 +62,6 @@ class TestSamplerFactoryRouting:
         assert isinstance(som.selector, RandomSelector)
         assert som.selector.target_proportion == 0.2
 
-    def test_hdsssom_sampling_creates_hdsssom_selector(self):
-        """HDSSSOM sampling method should create HDSSSOMSelector."""
-        params = FloatSOMParams(
-            input_dim=10,
-            sampling_config=SamplingConfig(
-                method="hdsssom",
-                alpha=0.9,
-                block_size=1500
-            ),
-            processing_config=ProcessingConfig(chunk_size=1000)
-        )
-
-        som = create_floatsom(params)
-        assert isinstance(som.selector, HDSSSOMSelector)
-        assert som.selector.alpha == 0.9
-        assert som.selector.block_size == 1500
-
-
 class TestProcessorFactoryRouting:
     """Test that processing methods route to correct processor classes."""
 
@@ -114,31 +94,11 @@ class TestProcessorFactoryRouting:
         assert isinstance(som.processor, BatchProcessor)
         assert som.processor.mode == "minibatch"
 
-    def test_colors_processing_creates_colors_processor(self):
-        """Colors processing method should create ColorsProcessor."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-
-            params = FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000
-                )
-            )
-
-            som = create_floatsom(params)
-            assert isinstance(som.processor, ColorsProcessor)
-
     def test_available_processing_methods_have_no_minisom(self):
         """Only the FloatSOM processors are available."""
         from floatsom.base.floatsom_factories import get_available_processing_methods
 
-        assert get_available_processing_methods() == ["colors", "batch"]
+        assert get_available_processing_methods() == ["batch"]
 
 
 class TestTopologyFactoryRouting:
@@ -302,9 +262,7 @@ class TestCombinedFactoryRouting:
 
     @pytest.mark.parametrize("sampling,processor,topology", [
         ("full", "batch", "grid"),
-        ("random", "colors", "hexagonal"),
-        ("hdsssom", "batch", "mst"),
-        ("hdsssom", "batch", "rng"),
+        ("random", "batch", "hexagonal"),
         ("full", "batch", "hexagonal"),
         ("random", "batch", "mst"),
         ("random", "batch", "rng"),
@@ -313,19 +271,10 @@ class TestCombinedFactoryRouting:
         """Test that combined configurations route to correct classes."""
         # Build configs
         sampling_kwargs = {"method": sampling}
-        if sampling == "hdsssom":
-            sampling_kwargs["alpha"] = 0.9
 
         processor_kwargs = {"method": processor, "chunk_size": 1000}
         if processor == "batch":
             processor_kwargs["batch_mode"] = "full_batch"
-        elif processor == "colors":
-            processor_kwargs.update({
-                "processing_mode": "equal_sized",
-                "sample_order": "random",
-                "max_rounds": 1,
-                "color_set_algorithm": "greedy_balanced",
-            })
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -344,14 +293,10 @@ class TestCombinedFactoryRouting:
                 assert isinstance(som.selector, FullSelector)
             elif sampling == "random":
                 assert isinstance(som.selector, RandomSelector)
-            elif sampling == "hdsssom":
-                assert isinstance(som.selector, HDSSSOMSelector)
 
             # Verify correct processor
             if processor == "batch":
                 assert isinstance(som.processor, BatchProcessor)
-            elif processor == "colors":
-                assert isinstance(som.processor, ColorsProcessor)
 
             # Verify correct topology
             if topology == "grid":
@@ -385,32 +330,6 @@ class TestProcessorConfigurationPropagation:
         assert isinstance(som.processor, BatchProcessor)
         assert som.processor.chunk_size == 2000
         assert som.processor.mode == "minibatch"
-
-    def test_colors_processor_receives_config(self):
-        """ColorsProcessor should receive complete configuration."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-
-            params = FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    processing_mode="batch_all",
-                    sample_order="strided",
-                    max_rounds=3,
-                    color_set_algorithm="systematic",
-                    chunk_size=5000
-                ),
-                topology_config=TopologyConfig(topology_type="grid")
-            )
-
-            som = create_floatsom(params)
-            assert isinstance(som.processor, ColorsProcessor)
-            assert som.processor.processing_mode == "batch_all"
-            assert som.processor.sample_order == "strided"
-            assert som.processor.max_rounds == 3
-            assert som.processor.color_set_algorithm == "systematic"
-
 
 class TestTopologyConfigurationPropagation:
     """Test that topology configurations are properly propagated."""

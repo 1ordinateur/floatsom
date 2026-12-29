@@ -1,6 +1,6 @@
 """
 Tests for sampling selectors in FloatSOM
-Tests FullSelector, RandomSelector, and HDSSSOMSelector
+Tests FullSelector and RandomSelector
 """
 
 import numpy as np
@@ -9,7 +9,6 @@ import pytest
 
 from floatsom.sampling.full_selector import FullSelector
 from floatsom.sampling.random_selector import RandomSelector
-from floatsom.sampling.hdsssom_selector import HDSSSOMSelector
 from floatsom.sampling.base_selector import SampleSelector
 from floatsom.floatsom_params import SamplingConfig
 
@@ -177,95 +176,3 @@ def test_default_selector_contract_rejects_index_payload_without_indices():
 
     with pytest.raises(TypeError, match="get_selected_indices"):
         selector.select(np.zeros((10, 2), dtype=np.float32))
-
-
-class TestHDSSSOMSelector:
-    """Tests for HDSSSOMSelector"""
-
-    def test_hdsssom_initializes_metadata(self, sample_data):
-        """HDSSSOM should initialize difficulty and age arrays"""
-        config = SamplingConfig(
-            method="hdsssom",
-            target_proportion=0.5,
-            samples_per_epoch=None,
-            block_size=100,
-            p_block_difficulty=0.9,
-            p_exemplar_difficulty=0.7,
-            alpha=0.5,
-            min_blocks_to_select=2
-        )
-
-        selector = HDSSSOMSelector(config)
-        selector.initialize(sample_data)
-
-        # Check that metadata is initialized
-        assert selector.metadata is not None
-        assert selector.metadata.difficulties is not None
-        assert selector.metadata.ages is not None
-        assert len(selector.metadata.difficulties) == len(sample_data)
-        assert len(selector.metadata.ages) == len(sample_data)
-
-    def test_hdsssom_updates_difficulty(self, sample_data):
-        """HDSSSOM should update difficulty after processing samples"""
-        config = SamplingConfig(
-            method="hdsssom",
-            target_proportion=0.5,
-            samples_per_epoch=500,
-            block_size=100,
-            p_block_difficulty=0.9,
-            p_exemplar_difficulty=0.7,
-            alpha=0.5,
-            min_blocks_to_select=2
-        )
-
-        selector = HDSSSOMSelector(config)
-        selector.initialize(sample_data)
-
-        # Get initial difficulties
-        initial_difficulties = selector.metadata.difficulties.copy()
-
-        # Select samples
-        selected_samples = selector.select_samples(sample_data)
-
-        # Create mock BMUs and distances
-        bmus = cp.random.randint(0, 100, size=len(selected_samples))
-        distances = cp.random.rand(len(selected_samples)).astype(cp.float32)
-
-        # Update metadata
-        selector.update_metadata(selected_samples, bmus, distances)
-
-        # Difficulties should have changed for processed samples
-        updated_difficulties = selector.metadata.difficulties
-        assert not cp.array_equal(initial_difficulties, updated_difficulties)
-
-    def test_hdsssom_ages_increment(self, sample_data):
-        """HDSSSOM should increment ages for non-selected samples"""
-        config = SamplingConfig(
-            method="hdsssom",
-            target_proportion=0.3,
-            samples_per_epoch=300,
-            block_size=100,
-            p_block_difficulty=0.9,
-            p_exemplar_difficulty=0.7,
-            alpha=0.5,
-            min_blocks_to_select=2
-        )
-
-        selector = HDSSSOMSelector(config)
-        selector.initialize(sample_data)
-
-        # Get initial ages
-        initial_ages = selector.metadata.ages.copy()
-
-        # Select samples and update metadata
-        selected_samples = selector.select_samples(sample_data)
-        bmus = cp.random.randint(0, 100, size=len(selected_samples))
-        distances = cp.random.rand(len(selected_samples)).astype(cp.float32)
-        selector.update_metadata(selected_samples, bmus, distances)
-
-        # Ages should have changed
-        updated_ages = selector.metadata.ages
-        assert not cp.array_equal(initial_ages, updated_ages)
-
-        # Some ages should be greater than initial (non-selected samples)
-        assert cp.any(updated_ages > initial_ages)

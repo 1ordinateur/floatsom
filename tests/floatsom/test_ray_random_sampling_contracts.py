@@ -18,9 +18,8 @@ from floatsom.floatsom_params import RayConfig, SamplingConfig
 from floatsom.base.floatsom import FloatSOM
 from floatsom.sampling.base_selector import SelectionResult
 from floatsom.sampling.random_selector import RandomSelector
-from floatsom.processing.processing_params import BatchConfig, ColorsConfig
+from floatsom.processing.processing_params import BatchConfig
 from floatsom.processing.ray_ops.ray_batch_processor import RayBatchProcessor
-from floatsom.processing.ray_ops.ray_colors_processor import RayColorsProcessor
 from floatsom.processing.ray_ops.ray_pipeline_base import RayWorkerManager
 from floatsom.processing.ray_ops.selection_utils import extract_selected_indices
 from floatsom.processing.ray_ops.workers import ray_pipeline_base_worker as worker_module
@@ -174,25 +173,6 @@ class _BatchWorkerManagerSuccessStub:
                 "weight_change_norm": 0.0,
             }
         ]
-
-
-class _ColorsWorkerManagerStub:
-    def __init__(self) -> None:
-        self.data_distributed = True
-        self.workers = [
-            SimpleNamespace(
-                setup_processing=_DummyRemoteMethod(),
-                process_full_iteration=_DummyRemoteMethod(),
-            )
-        ]
-        self.collective_group_name = "test_group"
-        self.sampling_fraction = 0.2
-
-    def ensure_distribution_ready(self):
-        return True
-
-    def wait_for_worker_futures(self, futures, *, phase, timeout_s=None, poll_interval_s=5.0):
-        return [{} for _ in futures]
 
 
 def test_batch_processor_random_subsampling_allows_missing_selected_indices(tmp_path):
@@ -479,176 +459,6 @@ def test_batch_processor_accepts_selection_result_for_random_subsampling(tmp_pat
     )
 
     assert result["samples_processed"] == 3
-
-
-def test_colors_processor_random_subsampling_allows_missing_selected_indices(tmp_path, monkeypatch):
-    processor = RayColorsProcessor(
-        colors_config=ColorsConfig(chunk_size=64, max_rounds=1, sample_order="strided"),
-        ray_config=_build_ray_config(tmp_path),
-    )
-    processor.worker_manager = _ColorsWorkerManagerStub()
-    processor.color_sets = [np.asarray([0], dtype=np.int32)]
-    processor.verbose = False
-    monkeypatch.setattr(processor, "_prepare_color_sets", lambda *args, **kwargs: None)
-    monkeypatch.setattr(processor, "_ensure_progress_tracker", lambda: None)
-    monkeypatch.setattr(
-        processor,
-        "_await_iteration_with_watchdog",
-        lambda *args, **kwargs: [
-            {
-                "status": "success",
-                "worker_id": 0,
-                "samples_processed": 3,
-                "weight_change_norm": 0.0,
-            }
-        ],
-    )
-    monkeypatch.setattr(processor.worker_manager, "wait_for_worker_futures", lambda *args, **kwargs: [{}])
-
-    topology = SimpleNamespace(
-        get_precomputed_influence_matrix=lambda *_args, **_kwargs: (np.zeros((1, 1), dtype=np.float32), 1.0)
-    )
-    params = SimpleNamespace(
-        current_radius=1.0,
-        sampling_config=SamplingConfig(method="random"),
-        processing_config=SimpleNamespace(max_rounds=1, sample_order="strided", random_seed=None),
-        delta_weights=None,
-        current_momentum=0.0,
-    )
-
-    result = processor.process_samples(
-        samples=None,
-        som_weights=np.zeros((1, 1), dtype=np.float32),
-        topology=topology,
-        params=params,
-    )
-
-    assert result["samples_processed"] == 3
-
-
-def test_colors_processor_ignores_selection_result_indices_for_random_subsampling(tmp_path, monkeypatch):
-    processor = RayColorsProcessor(
-        colors_config=ColorsConfig(chunk_size=64, max_rounds=1, sample_order="strided"),
-        ray_config=_build_ray_config(tmp_path),
-    )
-    processor.worker_manager = _ColorsWorkerManagerStub()
-    processor.color_sets = [np.asarray([0], dtype=np.int32)]
-    processor.influence_matrix = np.ones((1, 1), dtype=np.float32)
-    processor.verbose = False
-
-    monkeypatch.setattr(processor, "_ensure_progress_tracker", lambda: None)
-    monkeypatch.setattr(
-        processor,
-        "_await_iteration_with_watchdog",
-        lambda *args, **kwargs: [
-            {
-                "status": "success",
-                "worker_id": 0,
-                "samples_processed": 3,
-                "weight_change_norm": 0.0,
-            }
-        ],
-    )
-    monkeypatch.setattr(processor.worker_manager, "wait_for_worker_futures", lambda *args, **kwargs: [{}])
-    setup_calls = []
-
-    def _capture_setup(*args, **kwargs):
-        setup_calls.append((args, kwargs))
-        return object()
-
-    processor.worker_manager.workers[0].setup_processing.remote = _capture_setup
-
-    params = SimpleNamespace(
-        sampling_config=SamplingConfig(method="random"),
-        processing_config=SimpleNamespace(max_rounds=1, sample_order="strided", random_seed=None),
-        current_momentum=0.0,
-        delta_weights=None,
-    )
-    selection = SelectionResult(
-        samples=np.zeros((3, 2), dtype=np.float32),
-        indices=np.asarray([2, 4, 8], dtype=np.int64),
-    )
-
-    result = processor._process_samples(
-        samples=selection,
-        som_weights=np.zeros((1, 1), dtype=np.float32),
-        topology=object(),
-        params=params,
-    )
-
-    assert result["samples_processed"] == 3
-    assert len(setup_calls) == 1
-    assert setup_calls[0][1]["selected_indices"] is None
-
-
-def test_colors_processor_propagates_color_order_seed_to_workers(tmp_path, monkeypatch):
-    class _CaptureSetupRemote:
-        def __init__(self):
-            self.calls = []
-
-        def remote(self, *args, **kwargs):
-            self.calls.append((args, kwargs))
-            return object()
-
-    class _CaptureIterationRemote:
-        def remote(self):
-            return object()
-
-    setup_remote = _CaptureSetupRemote()
-    worker = SimpleNamespace(
-        setup_processing=setup_remote,
-        process_full_iteration=_CaptureIterationRemote(),
-    )
-    worker_manager = _ColorsWorkerManagerStub()
-    worker_manager.workers = [worker]
-    worker_manager.sampling_fraction = 1.0
-
-    processor = RayColorsProcessor(
-        colors_config=ColorsConfig(chunk_size=64, max_rounds=1, sample_order="strided"),
-        ray_config=_build_ray_config(tmp_path),
-    )
-    processor.worker_manager = worker_manager
-    processor.color_sets = [np.asarray([0], dtype=np.int32), np.asarray([1], dtype=np.int32)]
-    processor.verbose = False
-    monkeypatch.setattr(processor, "_prepare_color_sets", lambda *args, **kwargs: None)
-    monkeypatch.setattr(processor, "_ensure_progress_tracker", lambda: None)
-    monkeypatch.setattr(
-        processor,
-        "_await_iteration_with_watchdog",
-        lambda _futures, stall_timeout_s, progress_tracker: [
-            {
-                "status": "success",
-                "worker_id": 0,
-                "samples_processed": 0,
-                "weight_change_norm": 0.0,
-            }
-        ],
-    )
-
-    topology = SimpleNamespace(
-        get_precomputed_influence_matrix=lambda *_args, **_kwargs: (np.zeros((1, 1), dtype=np.float32), 1.0)
-    )
-    params = SimpleNamespace(
-        current_radius=1.0,
-        sampling_config=SamplingConfig(method="full"),
-        processing_config=SimpleNamespace(max_rounds=1, sample_order="strided", random_seed=None),
-        delta_weights=None,
-        current_momentum=0.0,
-        seed=777,
-    )
-
-    processor.process_samples(
-        samples=np.zeros((4, 2), dtype=np.float32),
-        som_weights=np.zeros((2, 2), dtype=np.float32),
-        topology=topology,
-        params=params,
-    )
-
-    assert len(setup_remote.calls) == 1
-    args, _kwargs = setup_remote.calls[0]
-    plan = dict(args[5])
-    assert plan["shuffle_seed"] is None
-    assert plan["color_order_seed"] == 777
 
 
 class _DeviceContext:

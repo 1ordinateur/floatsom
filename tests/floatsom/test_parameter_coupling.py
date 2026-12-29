@@ -5,8 +5,8 @@ Tests that parameters are correctly used or ignored based on the selected modes.
 """
 
 import pytest
-import warnings
 import numpy as np
+from floatsom import floatsom_params
 from floatsom.floatsom_params import (
     FloatSOMParams,
     SamplingConfig,
@@ -58,54 +58,11 @@ class TestSamplingParameterCoupling:
         assert isinstance(som.selector, RandomSelector)
         assert som.selector.target_proportion == 0.3
 
-    def test_hdsssom_uses_block_size(self):
-        """HDSSSOM sampling should use block_size parameter."""
-        params = FloatSOMParams(
-            input_dim=10,
-            sampling_config=SamplingConfig(
-                method="hdsssom",
-                block_size=2000,
-                alpha=0.9
-            ),
-            processing_config=ProcessingConfig(chunk_size=1000)
-        )
-
-        assert params.sampling_config.method == "hdsssom"
-        assert params.sampling_config.block_size == 2000
-
-        som = create_floatsom(params)
-        from floatsom.sampling.hdsssom_selector import HDSSSOMSelector
-        assert isinstance(som.selector, HDSSSOMSelector)
-        assert som.selector.block_size == 2000
-
-    def test_hdsssom_difficulty_parameters(self):
-        """HDSSSOM should use difficulty-based selection parameters."""
-        params = FloatSOMParams(
-            input_dim=10,
-            sampling_config=SamplingConfig(
-                method="hdsssom",
-                p_block_difficulty=0.8,
-                p_exemplar_difficulty=0.6,
-                alpha=0.95
-            ),
-            processing_config=ProcessingConfig(chunk_size=1000)
-        )
-
-        assert params.sampling_config.p_block_difficulty == 0.8
-        assert params.sampling_config.p_exemplar_difficulty == 0.6
-        assert params.sampling_config.alpha == 0.95
-
-        som = create_floatsom(params)
-        from floatsom.sampling.hdsssom_selector import HDSSSOMSelector
-        assert isinstance(som.selector, HDSSSOMSelector)
-
-
 class TestProcessingParameterCoupling:
     """Test parameter dependencies for different processing methods."""
 
     def test_batch_mode_only_for_batch_processing(self):
-        """batch_mode parameter should only affect batch processing."""
-        # Test batch processing uses batch_mode
+        """Batch processing should use the batch_mode parameter."""
         params_batch = FloatSOMParams(
             input_dim=10,
             processing_config=ProcessingConfig(
@@ -115,42 +72,6 @@ class TestProcessingParameterCoupling:
             )
         )
         assert params_batch.processing_config.batch_mode == "minibatch"
-
-        # Test colors processing ignores batch_mode (no validation error)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            params_colors = FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    batch_mode="minibatch",  # Ignored for colors
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced",
-                    chunk_size=1000
-                )
-            )
-            # batch_mode is stored but not used for colors
-            assert params_colors.processing_config.method == "colors"
-
-    def test_colors_specific_parameters_only_for_colors(self):
-        """Colors-specific parameters should only be validated for colors processing."""
-        # Processing mode, sample_order, etc. only matter for colors
-        params = FloatSOMParams(
-            input_dim=10,
-            processing_config=ProcessingConfig(
-                method="batch",
-                batch_mode="full_batch",
-                # These are ignored for batch processing
-                processing_mode="equal_sized",
-                sample_order="random",
-                chunk_size=1000
-            )
-        )
-
-        # Should succeed - colors params ignored for batch
-        assert params.processing_config.method == "batch"
 
     def test_chunk_size_required_for_all_methods(self):
         """chunk_size is required for all processing methods."""
@@ -173,27 +94,6 @@ class TestProcessingParameterCoupling:
             )
         )
         assert params_default.processing_config.chunk_size == 50000
-
-    def test_colors_caps_chunk_size_at_1m(self):
-        """Colors processing should cap chunk_size at 1,000,000."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-
-            params = FloatSOMParams(
-                input_dim=10,
-                processing_config=ProcessingConfig(
-                    method="colors",
-                    chunk_size=2_000_000,  # Should be capped
-                    processing_mode="equal_sized",
-                    sample_order="random",
-                    max_rounds=1,
-                    color_set_algorithm="greedy_balanced"
-                )
-            )
-
-            # Should be capped at 1M
-            assert params.processing_config.chunk_size == 1_000_000
-
 
 class TestTopologyParameterCoupling:
     """Test parameter dependencies for different topology types."""
@@ -410,15 +310,15 @@ class TestInitialRadiusDefaults:
         assert params.processing_config.enable_momentum is False
         assert params.processing_config.initial_momentum == pytest.approx(0.5)
 
-    def test_initial_radius_defaults_for_mst(self):
+    def test_initial_radius_defaults_for_mst(self, monkeypatch):
         """Without a tuned default, the MST initial radius is sqrt(num_nodes).
 
-        The tuned defaults cover the "full" and "random" sampling methods
-        (docs/defaults.md), so this test uses "hdsssom".
+        The bundled profiles have a tuned default for each sampling method
+        (docs/defaults.md), so this test gives a profile without defaults.
         """
+        monkeypatch.setattr(floatsom_params, "resolve_contextual_floatsom_defaults", lambda *_: {})
         params = FloatSOMParams(
             input_dim=10,
-            sampling_config=SamplingConfig(method="hdsssom"),
             topology_config=TopologyConfig(
                 topology_type="mst",
                 num_nodes=100

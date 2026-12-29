@@ -52,9 +52,6 @@ class RayBatchProcessor(ProcessingMethod):
             processing_config=processing_config
         )
         
-        # Selector callback for HDSSSOM support
-        self.selector_callback = None
-
         # Avoid shipping large topology objects every iteration (multi-node perf).
         self._send_topology_next = False
                 
@@ -75,12 +72,6 @@ class RayBatchProcessor(ProcessingMethod):
         if str(sampling_method).lower() != "random":
             return False
         return isinstance(data_reference, str)
-    
-    def set_selector_callback(self, callback):
-        """
-        Set callback function for HDSSSOM metadata updates
-        """
-        self.selector_callback = callback
     
     def initialize(self, som_weights, topology, params, data_source):
         """

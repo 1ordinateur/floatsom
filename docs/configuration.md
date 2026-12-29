@@ -40,14 +40,12 @@ Keep the default unless you have a reason to change it.
 | --- | --- |
 | `"full"` (default) | Most data. Each iteration uses all the rows. |
 | `"random"` | Very large data. Each iteration uses a random part of the rows; set the part with `target_proportion`. |
-| `"hdsssom"` | Advanced. Dynamic subset selection (Wetmore et al., 2005), which selects the rows with large errors. |
 
 ### Processing
 
 | Setting | Use when |
 | --- | --- |
 | `ProcessingConfig.method="batch"` (default) | Most work: batch SOM training on the GPU. |
-| `ProcessingConfig.method="colors"` | Advanced. Colour-set processing, an alternative update method. |
 | `ProcessingConfig.batch_mode="full_batch"` (default) | One update with all the rows of each iteration. |
 | `ProcessingConfig.batch_mode="minibatch"` | An update after each chunk of `chunk_size` rows. |
 | `ProcessingConfig.chunk_size` | CUDA out-of-memory errors: make it smaller. `train_som` selects it from the GPU memory. |
@@ -86,7 +84,9 @@ grid or hexagonal map. The default is `"planar"`.
 `FloatSOMParams.to_dict()` gives the settings as a nested, JSON-safe dict.
 `FloatSOMParams.from_dict()` builds the parameters from such a dict. Omitted
 settings get their defaults. An unknown setting gives an error with the
-nearest valid name.
+nearest valid name. Settings files and models of older versions can name the
+parameters of the removed `hdsssom` and `colors` methods. These files load, and
+FloatSOM drops these parameters.
 
 ```python
 import json

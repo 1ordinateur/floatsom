@@ -1019,12 +1019,9 @@ class RayWorkerManager:
             Worker class (Ray remote class)
         """
         from .workers.ray_batch_worker import RayBatchWorker
-        from .workers.ray_color_worker import RayColorWorker
 
         if self.processing_config.method == 'batch':
             return RayBatchWorker
-        elif self.processing_config.method == 'colors':
-            return RayColorWorker
         else:
             raise ValueError(f"Invalid processing method: {self.processing_config.method}")  
     

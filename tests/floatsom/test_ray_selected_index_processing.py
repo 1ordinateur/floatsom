@@ -1,4 +1,4 @@
-"""Regression tests for selected-index handling in Ray batch/colors workers."""
+"""Regression tests for selected-index handling in the Ray batch worker."""
 
 from __future__ import annotations
 
@@ -14,8 +14,6 @@ pytest.importorskip("ray")
 import cupy as cp
 
 from floatsom.processing.ray_ops.workers import ray_batch_worker as batch_module
-from floatsom.processing.ray_ops.workers import ray_color_worker as color_module
-from floatsom.processing.ray_ops.workers import ray_pipeline_base_worker as worker_module
 
 
 def _resolve_worker_impl_class(ray_worker_cls):
@@ -67,20 +65,6 @@ def _make_batch_worker(worker_id: int = 0):
     worker._start_worker_profile = lambda *_args, **_kwargs: None
     worker.collective_barriers_enabled = lambda: False
     worker.reset_for_iteration = lambda: None
-    return worker
-
-
-def _make_color_worker(worker_id: int = 0):
-    worker_cls = _resolve_worker_impl_class(color_module.RayColorWorker)
-    worker = object.__new__(worker_cls)
-    worker.worker_id = int(worker_id)
-    worker.multi_buffering_enabled = False
-    worker.sample_order = "strided"
-    worker.chunk_size = 16
-    worker.gpu_weights = cp.zeros((5, 3), dtype=cp.float32)
-    worker.neuron_to_color_cpu = None
-    worker._selected_chunk_local_positions = None
-    worker._record_timing = lambda *_args, **_kwargs: None
     return worker
 
 
@@ -213,89 +197,6 @@ def test_batch_selected_mode_uses_selected_denominator_and_async_overrides(monke
     assert worker._async_loader_target_rows_override == 0
     assert restart["force_restart"] is True
     np.testing.assert_array_equal(restart["order"], np.arange(5, dtype=np.int32))
-
-
-def test_colors_selected_mode_filters_before_bmu_and_keeps_local_indices(monkeypatch):
-    worker = _make_color_worker()
-    worker.neuron_to_color_cpu = np.array([-1, 1, -1, 0, 1], dtype=np.int32)
-    worker._selected_chunk_local_positions = {0: np.array([1, 4], dtype=np.int32)}
-    worker.load_chunk = lambda _chunk_idx: cp.asarray(
-        np.arange(18, dtype=np.float32).reshape(6, 3)
-    )
-
-    seen_bmu_rows = []
-
-    def fake_find_bmus(batch, *_args, **_kwargs):
-        seen_bmu_rows.append(int(batch.shape[0]))
-        return cp.asarray([3, 1], dtype=cp.int32)
-
-    monkeypatch.setattr(color_module, "find_bmus", fake_find_bmus)
-
-    descriptors = [[], []]
-    used_colors = worker._collect_descriptors_for_chunk(
-        0,
-        descriptors,
-        rng=None,
-        metric="euclidean",
-        metric_kwargs={},
-    )
-
-    assert used_colors == 2
-    assert seen_bmu_rows == [2]
-
-    color0 = descriptors[0][0]
-    color1 = descriptors[1][0]
-    np.testing.assert_array_equal(color0["local_indices"], np.array([1], dtype=np.int32))
-    np.testing.assert_array_equal(color1["local_indices"], np.array([4], dtype=np.int32))
-    np.testing.assert_array_equal(color0["bmus"], np.array([3], dtype=np.int32))
-    np.testing.assert_array_equal(color1["bmus"], np.array([1], dtype=np.int32))
-
-
-def test_colors_grouping_preserves_within_color_order_without_sort_unique(monkeypatch):
-    worker = _make_color_worker()
-    worker.neuron_to_color_cpu = np.array([0, 0, 1, 1, 2, 2], dtype=np.int32)
-    worker._selected_chunk_local_positions = None
-    worker.load_chunk = lambda _chunk_idx: cp.asarray(
-        np.arange(18, dtype=np.float32).reshape(6, 3)
-    )
-
-    def fake_find_bmus(batch, *_args, **_kwargs):
-        assert int(batch.shape[0]) == 6
-        return cp.asarray([4, 2, 5, 1, 3, 0], dtype=cp.int32)
-
-    monkeypatch.setattr(color_module, "find_bmus", fake_find_bmus)
-
-    descriptors = [[], [], []]
-    used_colors = worker._collect_descriptors_for_chunk(
-        0,
-        descriptors,
-        rng=None,
-        metric="euclidean",
-        metric_kwargs={},
-    )
-
-    assert used_colors == 3
-    np.testing.assert_array_equal(descriptors[0][0]["local_indices"], np.array([3, 5], dtype=np.int32))
-    np.testing.assert_array_equal(descriptors[0][0]["bmus"], np.array([1, 0], dtype=np.int32))
-    np.testing.assert_array_equal(descriptors[1][0]["local_indices"], np.array([1, 4], dtype=np.int32))
-    np.testing.assert_array_equal(descriptors[1][0]["bmus"], np.array([2, 3], dtype=np.int32))
-    np.testing.assert_array_equal(descriptors[2][0]["local_indices"], np.array([0, 2], dtype=np.int32))
-    np.testing.assert_array_equal(descriptors[2][0]["bmus"], np.array([4, 5], dtype=np.int32))
-
-
-def test_colors_configure_chunk_sampling_sets_random_loader_overrides():
-    worker = _make_color_worker()
-
-    worker.configure_chunk_sampling(loader_chunk_size=32, sampling_fraction=0.25)
-
-    assert worker.loader_chunk_size == 32
-    assert worker.sampling_fraction == pytest.approx(0.25)
-    assert worker._async_loader_sampling_fraction_override == 1.0
-    assert worker._async_loader_target_rows_override == 0
-
-    worker.configure_chunk_sampling(loader_chunk_size=32, sampling_fraction=1.0)
-    assert worker._async_loader_sampling_fraction_override is None
-    assert worker._async_loader_target_rows_override is None
 
 
 def test_batch_worker_subsample_loaded_chunk_uses_local_random_fraction():
@@ -494,41 +395,6 @@ def test_batch_worker_process_iteration_normalizes_by_allreduced_sample_count(mo
     assert result["samples_processed"] == local_count
 
 
-@pytest.mark.parametrize("local_count", [3, LARGE_LOCAL_COUNT])
-def test_color_worker_normalizes_by_allreduced_sample_count(monkeypatch, local_count):
-    worker = _make_color_worker()
-    worker.collective_group = "test_group"
-    worker.collective_barriers_enabled = lambda: False
-    worker.influence_matrix = cp.ones((5, 5), dtype=cp.float32)
-    worker.delta_weights = None
-    worker._iteration_total_samples = 4 * local_count
-    config = SimpleNamespace(
-        normalization="none", norm_alpha=0.5, norm_clamp_factor=0.1, norm_percentile=95.0,
-        norm_max_update_threshold=1.0, training_progress=0.0, current_epoch=0, total_epochs=1,
-    )
-    worker.params = SimpleNamespace(
-        processing_config=config, current_learning_rate=0.1, current_momentum=0.0,
-    )
-    captured: dict[str, int] = {}
-
-    def _fake_normalization(*, accumulated_summed_updates, original_batch_size, **_kwargs):
-        captured["total_samples"] = original_batch_size
-        return cp.ones_like(accumulated_summed_updates)
-
-    monkeypatch.setattr(color_module, "apply_normalization", _fake_normalization)
-    monkeypatch.setattr(
-        color_module.collective,
-        "allreduce",
-        lambda tensor, **_kwargs: tensor.__setitem__(slice(None), tensor * 2),
-    )
-
-    worker._apply_weight_updates(cp.zeros((5, 3), dtype=cp.float32), cp.zeros(5, dtype=cp.float32), local_count)
-
-    assert captured["total_samples"] == 2 * local_count
-    # The update has the weight of this color set: two of the four parts of the iteration.
-    np.testing.assert_allclose(cp.asnumpy(worker.gpu_weights), 0.5)
-
-
 def test_batch_worker_whole_chunk_random_routes_to_sampled_chunk_order(monkeypatch):
     worker = _make_batch_worker()
     worker.whole_chunk_random = True
@@ -646,121 +512,3 @@ def test_batch_worker_build_whole_chunk_order_changes_with_iteration_seed():
     np.testing.assert_array_equal(order_iter7, expected_iter7)
     np.testing.assert_array_equal(order_iter8, expected_iter8)
     assert not np.array_equal(expected_iter7, expected_iter8)
-
-
-def test_colors_build_color_order_is_seeded_per_partition():
-    worker = _make_color_worker()
-    worker.color_order_seed = 1234
-
-    order_partition0 = worker._build_color_order(num_color_sets=6, partition_idx=0)
-    order_partition0_repeat = worker._build_color_order(num_color_sets=6, partition_idx=0)
-    order_partition1 = worker._build_color_order(num_color_sets=6, partition_idx=1)
-
-    expected_partition0 = np.arange(6, dtype=np.int32)
-    rng0 = np.random.default_rng(1234)
-    rng0.shuffle(expected_partition0)
-
-    expected_partition1 = np.arange(6, dtype=np.int32)
-    rng1 = np.random.default_rng(1235)
-    rng1.shuffle(expected_partition1)
-
-    np.testing.assert_array_equal(order_partition0, expected_partition0)
-    np.testing.assert_array_equal(order_partition0_repeat, expected_partition0)
-    np.testing.assert_array_equal(order_partition1, expected_partition1)
-
-
-def test_colors_build_color_order_handles_empty_and_single_color_set():
-    worker = _make_color_worker()
-    worker.color_order_seed = 42
-
-    empty = worker._build_color_order(num_color_sets=0, partition_idx=0)
-    single = worker._build_color_order(num_color_sets=1, partition_idx=0)
-
-    assert empty.size == 0
-    np.testing.assert_array_equal(single, np.array([0], dtype=np.int32))
-
-
-def test_colors_generate_partitions_prefers_custom_order_over_loader():
-    worker = _make_color_worker()
-    worker.no_local_samples = False
-    worker._selected_chunk_ids = None
-    worker._custom_chunk_order = np.array([4, 1, 3, 0, 2], dtype=np.int32)
-
-    class _Loader:
-        def __init__(self):
-            self.called = False
-
-        def partition_chunks(self, _n_partitions, _seed):
-            self.called = True
-            return [np.array([99], dtype=np.int32)]
-
-    loader = _Loader()
-    worker.data_loader = loader
-
-    partitions = worker._generate_partitions(n_partitions=2, seed=123)
-
-    assert loader.called is False
-    expected = np.array_split(worker._custom_chunk_order, 2)
-    np.testing.assert_array_equal(partitions[0], expected[0].astype(np.int32, copy=False))
-    np.testing.assert_array_equal(partitions[1], expected[1].astype(np.int32, copy=False))
-
-
-def test_colors_setup_processing_applies_selected_first_loader_order():
-    worker = _make_color_worker(worker_id=2)
-    worker.device = nullcontext()
-    worker.data_loader = None
-    worker.async_mode = False
-    worker._async_loader_context = None
-    worker.async_loader = None
-    worker.collective_group = None
-    worker.color_sets = []
-    worker._progress_tracker = None
-    worker._progress_interval_s = 0.0
-    worker._progress_last_report_t = 0.0
-    worker._custom_chunk_order = None
-    worker._selected_chunk_local_positions = {}
-    worker.get_cpu_pool = lambda: None
-    worker.initialize_gpu_weights = lambda *_args, **_kwargs: None
-
-    def _init_local_metadata():
-        worker.no_local_samples = False
-        worker.total_local_samples = 20
-        worker.num_chunks = 5
-
-    worker._initialize_local_metadata = _init_local_metadata
-    worker._configure_selected_indices = (
-        lambda _selected: setattr(worker, "_selected_chunk_ids", np.array([1, 3], dtype=np.int32))
-    )
-
-    class _Loader:
-        def __init__(self):
-            self.orders = []
-
-        def set_chunk_order(self, order):
-            self.orders.append(np.asarray(order, dtype=np.int32).copy())
-
-    loader = _Loader()
-    worker.data_loader = loader
-
-    params = SimpleNamespace(
-        processing_config=SimpleNamespace(
-            sample_order="strided",
-            max_rounds=1,
-        )
-    )
-
-    worker.setup_processing(
-        som_weights=None,
-        influence_matrix=np.ones((3, 3), dtype=np.float32),
-        color_sets=[np.array([0, 1], dtype=np.int32)],
-        collective_group_name="test-group",
-        params=params,
-        color_round_plan={"num_partitions": 1},
-        selected_indices=np.array([0], dtype=np.int64),
-    )
-
-    assert len(loader.orders) == 1
-    np.testing.assert_array_equal(loader.orders[0], np.array([1, 3, 0, 2, 4], dtype=np.int32))
-    np.testing.assert_array_equal(worker._custom_chunk_order, np.array([1, 3], dtype=np.int32))
-    assert len(worker.partitioned_chunks) == 1
-    np.testing.assert_array_equal(worker.partitioned_chunks[0], np.array([1, 3], dtype=np.int32))

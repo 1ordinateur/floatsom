@@ -19,8 +19,6 @@ RUNTIME_KEYS = {
     "current_iteration",
     "current_momentum",
     "delta_weights",
-    "selector_callback",
-    "bmu_scheduler",
 }
 
 

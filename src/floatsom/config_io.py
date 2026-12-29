@@ -3,6 +3,7 @@
 import dataclasses
 import difflib
 import typing
+from types import MappingProxyType
 from typing import Any, Dict, Mapping
 
 import numpy as np
@@ -22,9 +23,13 @@ def dataclass_from_dict(
     data: Mapping[str, Any],
     *,
     exclude=frozenset(),
+    removed: Mapping[str, frozenset] = MappingProxyType({}),
     path: str = "",
 ):
-    """Build ``cls`` from ``data``, and build nested dataclasses from nested dicts."""
+    """Build ``cls`` from ``data``, and build nested dataclasses from nested dicts.
+
+    ``removed`` holds, for each section name, the settings of older versions to drop.
+    """
     if not isinstance(data, Mapping):
         raise ValueError(
             f"{path or cls.__name__} must be a mapping of setting names to values, "
@@ -35,6 +40,8 @@ def dataclass_from_dict(
         for field in dataclasses.fields(cls)
         if field.init and field.name not in exclude
     }
+    dropped = removed.get(path.rpartition(".")[2], frozenset())
+    data = {name: value for name, value in data.items() if name not in dropped}
     _reject_unknown_keys(data, fields, path)
 
     hints = typing.get_type_hints(cls)
@@ -49,7 +56,7 @@ def dataclass_from_dict(
                 "Leave it out to use the defaults."
             )
         if nested_cls is not None and value is not None and not isinstance(value, nested_cls):
-            value = dataclass_from_dict(nested_cls, value, path=key_path)
+            value = dataclass_from_dict(nested_cls, value, removed=removed, path=key_path)
         kwargs[name] = value
     try:
         return cls(**kwargs)

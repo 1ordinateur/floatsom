@@ -1,6 +1,6 @@
 """
 Base Ray worker with CPU-GPU pipeline for common functionality
-Implements YAGNI: Core worker functionality shared by batch and color processors
+Implements YAGNI: Core worker functionality shared by batch and inference workers
 """
 
 import cProfile
@@ -121,9 +121,6 @@ class RayPipelineBaseWorker:
         self._buffer_done_events = None
         self._buffer_done_valid = None
 
-        # Shared CPU pool for host-side preprocessing
-        self._cpu_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
-        self._cpu_pool_workers = 0
         self._node_staged_worker_shards: Dict[int, np.ndarray] = {}
 
         # Worker profiling state (optional)
@@ -172,106 +169,6 @@ class RayPipelineBaseWorker:
             ray_gpu_ids,
             cpu_affinity_summary,
         )
-
-    @staticmethod
-    def _as_float(value: Any) -> Optional[float]:
-        if value is None:
-            return None
-        try:
-            if hasattr(value, "item"):
-                return float(value.item())
-            return float(value)
-        except Exception:
-            return None
-
-    def _finite_stats(self, array: Any) -> Dict[str, Any]:
-        """Return lightweight finite/shape stats for a CuPy array (device-side)."""
-        arr = cp.asarray(array)
-        stats: Dict[str, Any] = {
-            "shape": tuple(getattr(arr, "shape", ())),
-            "dtype": str(getattr(arr, "dtype", "unknown")),
-            "size": int(getattr(arr, "size", 0) or 0),
-        }
-
-        try:
-            is_finite = cp.isfinite(arr)
-            stats["all_finite"] = bool(is_finite.all())
-        except Exception as exc:
-            stats["all_finite"] = None
-            stats["finite_check_error"] = str(exc)
-            return stats
-
-        if stats["all_finite"]:
-            return stats
-
-        try:
-            stats["nan"] = int(cp.isnan(arr).sum().get())
-            stats["+inf"] = int(cp.isposinf(arr).sum().get())
-            stats["-inf"] = int(cp.isneginf(arr).sum().get())
-        except Exception as exc:
-            stats["count_error"] = str(exc)
-
-        try:
-            stats["min"] = float(cp.nanmin(arr).get())
-            stats["max"] = float(cp.nanmax(arr).get())
-        except Exception:
-            # nanmin/nanmax can fail if all entries are non-finite.
-            stats["min"] = None
-            stats["max"] = None
-
-        return stats
-
-    def _print_if_nonfinite(
-        self,
-        name: str,
-        array: Any,
-        *,
-        stage: str,
-        params: Any = None,
-        extra: Optional[Dict[str, Any]] = None,
-        include_diag: bool = False,
-    ) -> bool:
-        """Print a detailed message when an array becomes non-finite (NaN/Inf)."""
-        stats = self._finite_stats(array)
-        if stats.get("all_finite"):
-            return False
-
-        context: Dict[str, Any] = {
-            "worker_id": int(getattr(self, "worker_id", -1)),
-            "assigned_gpu": int(getattr(self, "assigned_gpu", -1)),
-            "iteration_count": int(getattr(self, "iteration_count", -1)),
-            "stage": stage,
-        }
-
-        if params is not None:
-            context.update(
-                {
-                    "current_iteration": self._as_float(getattr(params, "current_iteration", None)),
-                    "radius": self._as_float(getattr(params, "current_radius", None)),
-                    "learning_rate": self._as_float(getattr(params, "current_learning_rate", None)),
-                    "momentum": self._as_float(getattr(params, "current_momentum", None)),
-                }
-            )
-            processing_config = getattr(params, "processing_config", None)
-            if processing_config is not None:
-                context["normalization"] = getattr(processing_config, "normalization", None)
-                context["distance_metric"] = getattr(processing_config, "distance_metric", None)
-
-        if extra:
-            context.update(extra)
-
-        if include_diag:
-            arr = cp.asarray(array)
-            if arr.ndim == 2 and arr.shape[0] == arr.shape[1]:
-                diag = cp.diag(arr)
-                context["diag_nonfinite"] = bool((~cp.isfinite(diag)).any())
-                context["diag_nan"] = int(cp.isnan(diag).sum().get())
-
-        print(
-            f"[FloatSOM][NonFinite] name={name} context={context} stats={stats}",
-            flush=True,
-        )
-        return True
 
     def destroy_collective_group(self, group_name: Optional[str] = None) -> None:
         """Best-effort teardown of a Ray collective group inside this actor."""
@@ -2345,9 +2242,6 @@ class RayPipelineBaseWorker:
 
         self.destroy_collective_group()
 
-        # Shutdown shared CPU pool resources
-        self._shutdown_cpu_pool()
-
         # Clean up loader and explicitly free pinned memory
         if self.data_loader is not None:
             if hasattr(self.data_loader, 'close'):
@@ -2386,22 +2280,6 @@ class RayPipelineBaseWorker:
 
         logger.info(f"Worker {self.worker_id} cleanup complete")
 
-    # ------------------------------------------------------------------
-    # Shared CPU worker utilities
-    # ------------------------------------------------------------------
-
-    def get_cpu_pool(self, min_workers: int = 1) -> concurrent.futures.ThreadPoolExecutor:
-        if self._cpu_pool is None:
-            detected = int(self._detect_assigned_cpu_count() or 1)
-            cpu_workers = max(1, detected - 1)
-            cpu_workers = max(min_workers, cpu_workers)
-            self._cpu_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=cpu_workers,
-                thread_name_prefix=f"ray-worker-{self.worker_id}-cpu"
-            )
-            self._cpu_pool_workers = cpu_workers
-        return self._cpu_pool
-
     def _detect_assigned_cpu_count(self) -> int:
         """
         Best-effort detection of how many CPUs this Ray actor was scheduled with.
@@ -2438,9 +2316,3 @@ class RayPipelineBaseWorker:
         from ..resource_limits import detect_gpu_workers_on_node
 
         return detect_gpu_workers_on_node()
-
-    def _shutdown_cpu_pool(self) -> None:
-        if self._cpu_pool is not None:
-            self._cpu_pool.shutdown(wait=True)
-            self._cpu_pool = None
-            self._cpu_pool_workers = 0
