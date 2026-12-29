@@ -58,6 +58,7 @@ class TestSamplingParameterCoupling:
         assert isinstance(som.selector, RandomSelector)
         assert som.selector.target_proportion == 0.3
 
+
 class TestProcessingParameterCoupling:
     """Test parameter dependencies for different processing methods."""
 
@@ -94,6 +95,7 @@ class TestProcessingParameterCoupling:
             )
         )
         assert params_default.processing_config.chunk_size == 50000
+
 
 class TestTopologyParameterCoupling:
     """Test parameter dependencies for different topology types."""

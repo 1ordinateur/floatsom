@@ -14,6 +14,7 @@ pytest.importorskip("ray")
 import cupy as cp
 
 from floatsom.processing.ray_ops.workers import ray_batch_worker as batch_module
+from floatsom.processing.ray_ops.workers import ray_pipeline_base_worker as worker_module
 
 
 def _resolve_worker_impl_class(ray_worker_cls):

@@ -62,6 +62,7 @@ class TestSamplerFactoryRouting:
         assert isinstance(som.selector, RandomSelector)
         assert som.selector.target_proportion == 0.2
 
+
 class TestProcessorFactoryRouting:
     """Test that processing methods route to correct processor classes."""
 
@@ -272,9 +273,7 @@ class TestCombinedFactoryRouting:
         # Build configs
         sampling_kwargs = {"method": sampling}
 
-        processor_kwargs = {"method": processor, "chunk_size": 1000}
-        if processor == "batch":
-            processor_kwargs["batch_mode"] = "full_batch"
+        processor_kwargs = {"method": processor, "chunk_size": 1000, "batch_mode": "full_batch"}
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -295,8 +294,7 @@ class TestCombinedFactoryRouting:
                 assert isinstance(som.selector, RandomSelector)
 
             # Verify correct processor
-            if processor == "batch":
-                assert isinstance(som.processor, BatchProcessor)
+            assert isinstance(som.processor, BatchProcessor)
 
             # Verify correct topology
             if topology == "grid":
@@ -330,6 +328,7 @@ class TestProcessorConfigurationPropagation:
         assert isinstance(som.processor, BatchProcessor)
         assert som.processor.chunk_size == 2000
         assert som.processor.mode == "minibatch"
+
 
 class TestTopologyConfigurationPropagation:
     """Test that topology configurations are properly propagated."""

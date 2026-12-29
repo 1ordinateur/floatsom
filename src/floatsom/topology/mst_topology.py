@@ -753,7 +753,7 @@ class MSTTopology(SOMTopology):
     
     def get_distance_matrix_for_color_sets(self, current_iteration: int = None) -> cp.ndarray:
         """
-        Get precomputed distance matrix for color set calculation.
+        Get the precomputed distance matrix between all nodes.
         Returns MST graph distances - algorithms apply radius thresholds as needed.
         
         Args:
