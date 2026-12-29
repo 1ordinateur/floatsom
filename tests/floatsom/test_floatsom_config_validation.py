@@ -143,10 +143,6 @@ class TestInvalidConfigurationRejection:
             )
 
 
-class TestSuboptimalConfigurationWarnings:
-    """Test that suboptimal configurations generate appropriate warnings."""
-
-
 class TestContextualDefaultsValidation:
     """Test validation for JSON-backed contextual defaults."""
 
