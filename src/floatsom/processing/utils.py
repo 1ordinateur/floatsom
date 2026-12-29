@@ -22,6 +22,9 @@ from .processing_params import validate_norm_p
 
 logger = logging.getLogger(__name__)
 
+# The BMU search processes a map with more nodes in chunks of 30 x 30 nodes.
+NODE_CHUNK_SIZE = 900
+
 
 # ==================== DISTANCE METRICS ====================
 
@@ -191,7 +194,7 @@ def find_bmus(batch: cp.ndarray, weights: cp.ndarray, verbose: bool = False,
 def _find_bmus_core(batch: cp.ndarray, weights: cp.ndarray, verbose: bool = False, 
                    return_distances: bool = False,
                    metric: str = "euclidean",
-                   node_chunk_size: int = 900, **metric_kwargs) -> Union[cp.ndarray, Tuple[cp.ndarray, cp.ndarray]]:
+                   node_chunk_size: int = NODE_CHUNK_SIZE, **metric_kwargs) -> Union[cp.ndarray, Tuple[cp.ndarray, cp.ndarray]]:
     """
     Core BMU finding logic for a single chunk
     
@@ -662,6 +665,26 @@ def _ensure_sparse_influence_csr(payload: Any) -> Any:
     )
 
 
+def influence_buffer_for(
+    rows: int,
+    influence_matrix: cp.ndarray,
+    metric: str,
+    buffer: Optional[cp.ndarray] = None,
+) -> Optional[cp.ndarray]:
+    """
+    Return one buffer that compute_weight_updates can use for all chunks of rows of an iteration.
+
+    The cosine search of a map with more than one node chunk makes no distance matrix. Without this buffer,
+    small live arrays can split the only free matrix block of the pool, and the next chunk then needs a second one.
+    The other searches make a distance matrix. They return None here, because a buffer can increase their memory.
+    """
+    if metric != "cosine" or influence_matrix.shape[0] <= NODE_CHUNK_SIZE:
+        return None
+    if buffer is None or buffer.shape[0] < rows:
+        buffer = cp.empty((rows, influence_matrix.shape[1]), dtype=influence_matrix.dtype)
+    return buffer
+
+
 def compute_weight_updates(
     batch: cp.ndarray,
     bmus: cp.ndarray,
@@ -670,7 +693,8 @@ def compute_weight_updates(
     learning_rate: float,
     apply_lr_in_update: bool = True,
     chunk_size: int = 1000,
-    verbose: bool = False
+    verbose: bool = False,
+    influence_buffer: Optional[cp.ndarray] = None,
 ) -> Tuple[cp.ndarray, cp.ndarray]:
     """
     Compute raw accumulated updates and influence.
@@ -684,6 +708,7 @@ def compute_weight_updates(
         learning_rate: Learning rate
         chunk_size: Chunk size for processing (smaller = less memory)
         verbose: Print progress information
+        influence_buffer: Optional memory for the influence values of one chunk, from influence_buffer_for
         
     Returns:
         tuple: (accumulated_updates, accumulated_influence)
@@ -716,7 +741,8 @@ def compute_weight_updates(
         bmus_chunk = bmus[start_idx:end_idx]
         
         # Get influence ONLY for this chunk's BMUs
-        chunk_influence = influence_matrix[bmus_chunk]  # (chunk_size, n_nodes)
+        out = None if influence_buffer is None else influence_buffer[:end_idx - start_idx]
+        chunk_influence = cp.take(influence_matrix, bmus_chunk, axis=0, out=out)  # (chunk_size, n_nodes)
         
         if apply_lr_in_update:
             # Calculate partial delta updates for this chunk
